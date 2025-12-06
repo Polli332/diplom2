@@ -1,0 +1,1918 @@
+import express from "express";
+import cors from "cors"; 
+import { PrismaClient } from "@prisma/client";
+
+const app = express();
+app.use(cors()); 
+const prisma = new PrismaClient();
+const PORT = 3000;
+
+app.use(express.json({ limit: '50mb' }));
+app.use(express.urlencoded({ extended: true, limit: '50mb' }));
+
+// ==================== ЗАЯВИТЕЛИ ====================
+app.get("/applicants", async (req, res) => {
+  const applicants = await prisma.applicant.findMany({ include: { requests: true } });
+  res.json(applicants);
+});
+
+app.get("/applicants/:id", async (req, res) => {
+  const { id } = req.params;
+  const applicant = await prisma.applicant.findUnique({
+    where: { id: Number(id) },
+    include: { requests: true },
+  });
+  res.json(applicant);
+});
+
+app.post("/applicants", async (req, res) => {
+  try {
+    const { name, role, photo, password, email } = req.body;
+    const applicant = await prisma.applicant.create({
+      data: { name, role, photo, password, email },
+    });
+    res.json(applicant);
+  } catch (error) {
+    res.status(400).json({ error: error.message });
+  }
+});
+
+// ==================== ОБНОВЛЕНИЕ ЗАЯВИТЕЛЯ ====================
+app.put("/applicants/:id", async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { name, email, photo, password } = req.body;
+    
+    const updateData = { name, email };
+    
+    if (photo !== undefined) {
+      updateData.photo = photo;
+    }
+    
+    if (password && password.trim() !== '') {
+      updateData.password = password;
+    }
+    
+    const applicant = await prisma.applicant.update({
+      where: { id: Number(id) },
+      data: updateData,
+    });
+    
+    res.json(applicant);
+  } catch (error) {
+    res.status(400).json({ error: error.message });
+  }
+});
+
+// ==================== ЗАЯВКИ ====================
+app.get("/requests", async (req, res) => {
+  try {
+    const requests = await prisma.request.findMany({
+      include: { 
+        applicant: true, 
+        mechanic: true, 
+        transport: true, 
+        service: true 
+      },
+    });
+    console.log(`Returning ${requests.length} requests`);
+    res.json(requests);
+  } catch (error) {
+    console.error('Error fetching requests:', error);
+    res.status(400).json({ error: error.message });
+  }
+});
+
+app.get("/requests/:id", async (req, res) => {
+  const { id } = req.params;
+  const request = await prisma.request.findUnique({
+    where: { id: Number(id) },
+    include: { 
+      applicant: true, 
+      mechanic: true, 
+      transport: true, 
+      service: true 
+    },
+  });
+  res.json(request);
+});
+
+app.post("/requests", async (req, res) => {
+  try {
+    const { problem, transportId, applicantId, mechanicId, serviceId, closedAt, status } = req.body;
+    
+    console.log('Creating request with data:', {
+      problem,
+      transportId,
+      applicantId,
+      mechanicId,
+      serviceId,
+      closedAt,
+      status
+    });
+    
+    const request = await prisma.request.create({
+      data: { 
+        problem, 
+        transportId: Number(transportId), 
+        applicantId: Number(applicantId), 
+        mechanicId: mechanicId ? Number(mechanicId) : null, 
+        serviceId: serviceId ? Number(serviceId) : null, 
+        closedAt,
+        status: status || "новая"
+      },
+    });
+    
+    console.log('Request created successfully:', request);
+    res.json(request);
+  } catch (error) {
+    console.error('Error creating request:', error);
+    res.status(400).json({ error: error.message });
+  }
+});
+
+// ==================== ОБНОВЛЕНИЕ ЗАЯВКИ ====================
+app.put("/requests/:id", async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { problem, mechanicId, serviceId, closedAt, status } = req.body;
+    
+    console.log('🔄 Обновление заявки:', {
+      id,
+      problem,
+      mechanicId,
+      serviceId,
+      closedAt,
+      status
+    });
+    
+    const updateData = {};
+    
+    if (problem !== undefined) updateData.problem = problem;
+    if (mechanicId !== undefined) {
+      updateData.mechanicId = mechanicId === null ? null : Number(mechanicId);
+    }
+    if (serviceId !== undefined) {
+      updateData.serviceId = serviceId === null ? null : Number(serviceId);
+    }
+    
+    // Обработка closedAt - преобразуем null в undefined для Prisma
+    if (closedAt !== undefined) {
+      if (closedAt === null) {
+        updateData.closedAt = null;
+      } else if (closedAt) {
+        updateData.closedAt = new Date(closedAt);
+      }
+    }
+    
+    if (status !== undefined) updateData.status = status;
+    
+    console.log('📦 Данные для обновления:', updateData);
+    
+    const request = await prisma.request.update({
+      where: { id: Number(id) },
+      data: updateData,
+      include: {
+        applicant: true,
+        mechanic: true,
+        transport: true,
+        service: true
+      }
+    });
+    
+    console.log('✅ Заявка успешно обновлена:', {
+      id: request.id,
+      status: request.status,
+      closedAt: request.closedAt
+    });
+    
+    res.json(request);
+  } catch (error) {
+    console.error('❌ Ошибка обновления заявки:', error);
+    res.status(400).json({ error: error.message });
+  }
+});
+
+// ==================== ОТКЛОНЕНИЕ ЗАЯВКИ ====================
+app.put("/requests/:id/reject", async (req, res) => {
+  try {
+    const { id } = req.params;
+    
+    console.log('❌ Отклонение заявки:', id);
+    
+    const request = await prisma.request.update({
+      where: { id: Number(id) },
+      data: {
+        status: "отклонена",
+        closedAt: new Date()
+      },
+      include: {
+        applicant: true,
+        mechanic: true,
+        transport: true,
+        service: true
+      }
+    });
+    
+    console.log('✅ Заявка отклонена:', {
+      id: request.id,
+      status: request.status,
+      closedAt: request.closedAt
+    });
+    
+    res.json(request);
+  } catch (error) {
+    console.error('❌ Ошибка отклонения заявки:', error);
+    res.status(400).json({ error: error.message });
+  }
+});
+
+// ==================== ОБНОВЛЕНИЕ СТАТУСА ЗАЯВКИ ====================
+app.put("/requests/:id/status", async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { status } = req.body;
+    
+    console.log('🔄 Обновление статуса заявки:', { id, status });
+    
+    const updateData = { status };
+    
+    // Автоматически управляем closedAt в зависимости от статуса
+    if (status === 'отклонена') {
+      updateData.closedAt = new Date();
+    } else if (status === 'новая') {
+      updateData.closedAt = null;
+    }
+    
+    const request = await prisma.request.update({
+      where: { id: Number(id) },
+      data: updateData,
+      include: {
+        applicant: true,
+        mechanic: true,
+        transport: true,
+        service: true
+      }
+    });
+    
+    console.log('✅ Статус заявки обновлен:', {
+      id: request.id,
+      status: request.status,
+      closedAt: request.closedAt
+    });
+    
+    res.json(request);
+  } catch (error) {
+    console.error('❌ Ошибка обновления статуса заявки:', error);
+    res.status(400).json({ error: error.message });
+  }
+});
+
+// ==================== ТРАНСПОРТ ====================
+app.get("/transports", async (req, res) => {
+  try {
+    const transports = await prisma.transport.findMany({ 
+      include: { requests: true } 
+    });
+    console.log(`Returning ${transports.length} transports`);
+    res.json(transports);
+  } catch (error) {
+    console.error('Error fetching transports:', error);
+    res.status(400).json({ error: error.message });
+  }
+});
+
+app.get("/transports/:id", async (req, res) => {
+  const { id } = req.params;
+  const transport = await prisma.transport.findUnique({
+    where: { id: Number(id) },
+    include: { requests: true },
+  });
+  res.json(transport);
+});
+
+app.post("/transports", async (req, res) => {
+  try {
+    const { type, serial, photo, model } = req.body;
+    
+    console.log('Creating transport with data:', {
+      type, serial, model, photo: photo ? 'photo provided' : 'no photo'
+    });
+    
+    const transport = await prisma.transport.create({
+      data: { type, serial, photo, model },
+    });
+    
+    console.log('Transport created successfully:', transport);
+    res.json(transport);
+  } catch (error) {
+    console.error('Error creating transport:', error);
+    res.status(400).json({ error: error.message });
+  }
+});
+
+// ==================== МЕХАНИК ====================
+app.get("/mechanics", async (req, res) => {
+  const mechanics = await prisma.mechanic.findMany({
+    include: { requests: true, service: true },
+  });
+  res.json(mechanics);
+});
+
+app.get("/mechanics/:id", async (req, res) => {
+  const { id } = req.params;
+  const mechanic = await prisma.mechanic.findUnique({
+    where: { id: Number(id) },
+    include: { requests: true, service: true },
+  });
+  res.json(mechanic);
+});
+
+app.post("/mechanics", async (req, res) => {
+  try {
+    const { name, role, photo, password, email, serviceId } = req.body;
+    console.log('Creating mechanic with data:', {
+      name, email, serviceId, photo: photo ? 'photo provided' : 'no photo'
+    });
+    
+    const mechanic = await prisma.mechanic.create({
+      data: { 
+        name, 
+        role: role || "mechanic", 
+        photo, 
+        password, 
+        email, 
+        serviceId: serviceId ? Number(serviceId) : null
+      },
+    });
+    
+    console.log('Mechanic created successfully:', mechanic);
+    res.json(mechanic);
+  } catch (error) {
+    console.error('Error creating mechanic:', error);
+    res.status(400).json({ error: error.message });
+  }
+});
+
+// ==================== ОБНОВЛЕНИЕ МЕХАНИКА ====================
+app.put("/mechanics/:id", async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { name, email, photo, password } = req.body;
+    
+    console.log('Updating mechanic:', { id, name, email, photo: photo ? 'photo provided' : 'no photo' });
+    
+    const updateData = {};
+    if (name !== undefined) updateData.name = name;
+    if (email !== undefined) updateData.email = email;
+    
+    if (photo !== undefined) {
+      updateData.photo = photo;
+    }
+    
+    if (password && password.trim() !== '') {
+      updateData.password = password;
+    }
+    
+    const mechanic = await prisma.mechanic.update({
+      where: { id: Number(id) },
+      data: updateData,
+    });
+    
+    console.log('Mechanic updated successfully:', mechanic);
+    res.json(mechanic);
+  } catch (error) {
+    console.error('Error updating mechanic:', error);
+    res.status(400).json({ error: error.message });
+  }
+});
+
+// ==================== УДАЛЕНИЕ МЕХАНИКА ====================
+app.delete("/mechanics/:id", async (req, res) => {
+  try {
+    const { id } = req.params;
+    
+    await prisma.request.updateMany({
+      where: { mechanicId: Number(id) },
+      data: { mechanicId: null },
+    });
+    
+    await prisma.mechanic.delete({
+      where: { id: Number(id) },
+    });
+    
+    res.json({ message: "Mechanic deleted successfully" });
+  } catch (error) {
+    res.status(400).json({ error: error.message });
+  }
+});
+
+// ==================== МЕНЕДЖЕР ====================
+app.get("/managers", async (req, res) => {
+  const managers = await prisma.manager.findMany({
+    include: { service: true },
+  });
+  res.json(managers);
+});
+
+app.get("/managers/:id", async (req, res) => {
+  const { id } = req.params;
+  const manager = await prisma.manager.findUnique({
+    where: { id: Number(id) },
+    include: { service: true },
+  });
+  res.json(manager);
+});
+
+app.post("/managers", async (req, res) => {
+  try {
+    const { name, role, photo, password, email, serviceId } = req.body;
+    const manager = await prisma.manager.create({
+      data: { 
+        name, 
+        role: role || "manager", 
+        photo, 
+        password, 
+        email, 
+        serviceId 
+      },
+    });
+    res.json(manager);
+  } catch (error) {
+    res.status(400).json({ error: error.message });
+  }
+});
+
+// ==================== ОБНОВЛЕНИЕ МЕНЕДЖЕРА ====================
+app.put("/managers/:id", async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { name, email, photo, password } = req.body;
+    
+    console.log('Updating manager:', { id, name, email, photo: photo ? 'photo provided' : 'no photo' });
+    
+    const updateData = { name, email };
+    
+    if (photo !== undefined) {
+      updateData.photo = photo;
+    }
+    
+    if (password && password.trim() !== '') {
+      updateData.password = password;
+    }
+    
+    const manager = await prisma.manager.update({
+      where: { id: Number(id) },
+      data: updateData,
+    });
+    
+    console.log('Manager updated successfully:', manager);
+    res.json(manager);
+  } catch (error) {
+    console.error('Error updating manager:', error);
+    res.status(400).json({ error: error.message });
+  }
+});
+
+// ==================== СЕРВИС ====================
+app.get("/services", async (req, res) => {
+  try {
+    const services = await prisma.service.findMany({
+      select: {
+        id: true,
+        address: true,
+        workTime: true,
+        manager: {
+          select: {
+            id: true,
+            name: true
+          }
+        },
+        mechanics: {
+          select: {
+            id: true,
+            name: true
+          }
+        }
+      }
+    });
+    
+    console.log(`Returning ${services.length} services`);
+    res.json(services);
+  } catch (error) {
+    console.error('Error fetching services:', error);
+    res.status(400).json({ error: error.message });
+  }
+});
+
+app.get("/services/:id", async (req, res) => {
+  const { id } = req.params;
+  const service = await prisma.service.findUnique({
+    where: { id: Number(id) },
+    include: { 
+      manager: true, 
+      mechanics: true, 
+      requests: true 
+    },
+  });
+  res.json(service);
+});
+
+app.post("/services", async (req, res) => {
+  try {
+    const { address, workTime } = req.body;
+    const service = await prisma.service.create({ 
+      data: { address, workTime } 
+    });
+    res.json(service);
+  } catch (error) {
+    res.status(400).json({ error: error.message });
+  }
+});
+
+// ==================== ДОПОЛНИТЕЛЬНЫЕ ENDPOINT'Ы ====================
+
+app.get("/services-with-details", async (req, res) => {
+  try {
+    const services = await prisma.service.findMany({
+      include: { 
+        manager: true,
+        mechanics: true 
+      },
+    });
+    res.json(services);
+  } catch (error) {
+    res.status(400).json({ error: error.message });
+  }
+});
+
+app.get("/services/available", async (req, res) => {
+  try {
+    const services = await prisma.service.findMany({
+      select: {
+        id: true,
+        address: true,
+        workTime: true,
+        manager: {
+          select: {
+            id: true,
+            name: true
+          }
+        },
+        mechanics: {
+          select: {
+            id: true,
+            name: true
+          }
+        }
+      },
+      where: {
+        manager: { isNot: null },
+        mechanics: { some: {} }
+      }
+    });
+    
+    console.log(`Returning ${services.length} available services`);
+    res.json(services);
+  } catch (error) {
+    console.error('Error fetching available services:', error);
+    res.status(400).json({ error: error.message });
+  }
+});
+
+app.get("/services/debug", async (req, res) => {
+  try {
+    const allServices = await prisma.service.findMany();
+    const servicesWithDetails = await prisma.service.findMany({
+      include: { 
+        manager: true,
+        mechanics: true 
+      }
+    });
+    
+    res.json({
+      allServicesCount: allServices.length,
+      servicesWithDetailsCount: servicesWithDetails.length,
+      allServices: allServices,
+      servicesWithDetails: servicesWithDetails
+    });
+  } catch (error) {
+    res.status(400).json({ error: error.message });
+  }
+});
+
+// ==================== ПРОВЕРКА БАЗЫ ДАННЫХ ====================
+app.get("/debug/database", async (req, res) => {
+  try {
+    const servicesCount = await prisma.service.count();
+    const transportsCount = await prisma.transport.count();
+    const requestsCount = await prisma.request.count();
+    const applicantsCount = await prisma.applicant.count();
+    const mechanicsCount = await prisma.mechanic.count();
+    const managersCount = await prisma.manager.count();
+    
+    const recentRequests = await prisma.request.findMany({
+      take: 5,
+      orderBy: { id: 'desc' },
+      include: { transport: true, service: true, applicant: true, mechanic: true }
+    });
+    
+    res.json({
+      counts: {
+        services: servicesCount,
+        transports: transportsCount,
+        requests: requestsCount,
+        applicants: applicantsCount,
+        mechanics: mechanicsCount,
+        managers: managersCount
+      },
+      recentRequests: recentRequests
+    });
+  } catch (error) {
+    res.status(400).json({ error: error.message });
+  }
+});
+
+// ==================== ТЕСТОВАЯ ЗАЯВКА ====================
+app.post("/test/request", async (req, res) => {
+  try {
+    const { applicantId } = req.body;
+    
+    const transport = await prisma.transport.create({
+      data: {
+        type: "троллейбусы",
+        serial: `TEST-${Date.now()}`,
+        model: "Тестовая модель",
+        photo: null
+      }
+    });
+    
+    const request = await prisma.request.create({
+      data: {
+        problem: "Тестовая проблема",
+        transportId: transport.id,
+        applicantId: applicantId,
+        status: "новая",
+        submittedAt: new Date()
+      }
+    });
+    
+    res.json({
+      success: true,
+      request: request,
+      transport: transport
+    });
+  } catch (error) {
+    res.status(400).json({ error: error.message });
+  }
+});
+
+// ==================== ПРОВЕРКА ФОТО ====================
+app.post("/test/photo", async (req, res) => {
+  try {
+    const { photo, testName } = req.body;
+    console.log(`Тест фото ${testName}:`, {
+      hasPhoto: !!photo,
+      photoLength: photo ? photo.length : 0,
+      first100Chars: photo ? photo.substring(0, 100) : 'none'
+    });
+    
+    res.json({
+      success: true,
+      message: `Тест фото ${testName} получен`,
+      photoInfo: {
+        received: !!photo,
+        length: photo ? photo.length : 0
+      }
+    });
+  } catch (error) {
+    res.status(400).json({ error: error.message });
+  }
+});
+
+// ==================== ОБЩИЙ ENDPOINT ДЛЯ ОБНОВЛЕНИЯ ФОТО ====================
+app.put("/update-photo/:type/:id", async (req, res) => {
+  try {
+    const { type, id } = req.params;
+    const { photo } = req.body;
+    
+    console.log(`Updating photo for ${type} id ${id}:`, {
+      photoLength: photo ? photo.length : 0
+    });
+    
+    let result;
+    
+    switch (type) {
+      case 'manager':
+        result = await prisma.manager.update({
+          where: { id: Number(id) },
+          data: { photo },
+        });
+        break;
+      case 'mechanic':
+        result = await prisma.mechanic.update({
+          where: { id: Number(id) },
+          data: { photo },
+        });
+        break;
+      case 'applicant':
+        result = await prisma.applicant.update({
+          where: { id: Number(id) },
+          data: { photo },
+        });
+        break;
+      default:
+        return res.status(400).json({ error: 'Invalid type' });
+    }
+    
+    res.json(result);
+  } catch (error) {
+    console.error(`Error updating photo for ${type}:`, error);
+    res.status(400).json({ error: error.message });
+  }
+});
+
+// ==================== ПОЛУЧЕНИЕ ДАННЫХ ПОЛЬЗОВАТЕЛЯ С ФОТО ====================
+app.get("/user-data/:type/:id", async (req, res) => {
+  try {
+    const { type, id } = req.params;
+    
+    let user;
+    switch (type) {
+      case 'manager':
+        user = await prisma.manager.findUnique({
+          where: { id: Number(id) },
+          select: { id: true, name: true, email: true, photo: true, serviceId: true }
+        });
+        break;
+      case 'mechanic':
+        user = await prisma.mechanic.findUnique({
+          where: { id: Number(id) },
+          select: { id: true, name: true, email: true, photo: true, serviceId: true }
+        });
+        break;
+      case 'applicant':
+        user = await prisma.applicant.findUnique({
+          where: { id: Number(id) },
+          select: { id: true, name: true, email: true, photo: true }
+        });
+        break;
+      default:
+        return res.status(400).json({ error: 'Invalid type' });
+    }
+    
+    if (user) {
+      res.json(user);
+    } else {
+      res.status(404).json({ error: 'User not found' });
+    }
+  } catch (error) {
+    console.error(`Error fetching user data for ${type}:`, error);
+    res.status(400).json({ error: error.message });
+  }
+});
+
+// ==================== ЭНДПОИНТЫ ДЛЯ МЕХАНИКА ====================
+
+// Получение заявок механика
+app.get("/mechanic/requests/:mechanicId", async (req, res) => {
+  try {
+    const { mechanicId } = req.params;
+    
+    const requests = await prisma.request.findMany({
+      where: { 
+        mechanicId: Number(mechanicId),
+        status: { not: "завершена" }
+      },
+      include: { 
+        applicant: true, 
+        mechanic: true, 
+        transport: true, 
+        service: true 
+      },
+      orderBy: { submittedAt: 'desc' }
+    });
+    
+    console.log(`Returning ${requests.length} requests for mechanic ${mechanicId}`);
+    res.json(requests);
+  } catch (error) {
+    console.error('Error fetching mechanic requests:', error);
+    res.status(400).json({ error: error.message });
+  }
+});
+
+// Завершение заявки
+app.put("/mechanic/requests/:id/complete", async (req, res) => {
+  try {
+    const { id } = req.params;
+    
+    const request = await prisma.request.update({
+      where: { id: Number(id) },
+      data: {
+        status: "завершена",
+        closedAt: new Date()
+      },
+      include: {
+        applicant: true,
+        mechanic: true,
+        transport: true,
+        service: true
+      }
+    });
+    
+    console.log(`Request ${id} completed by mechanic`);
+    res.json(request);
+  } catch (error) {
+    console.error('Error completing request:', error);
+    res.status(400).json({ error: error.message });
+  }
+});
+
+// Обновление статуса заявки механиком
+app.put("/mechanic/requests/:id/status", async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { status } = req.body;
+    
+    const request = await prisma.request.update({
+      where: { id: Number(id) },
+      data: { status },
+      include: {
+        applicant: true,
+        mechanic: true,
+        transport: true,
+        service: true
+      }
+    });
+    
+    console.log(`Request ${id} status updated to: ${status}`);
+    res.json(request);
+  } catch (error) {
+    console.error('Error updating request status:', error);
+    res.status(400).json({ error: error.message });
+  }
+});
+
+// Получение данных механика с фото
+app.get("/mechanic/:id", async (req, res) => {
+  try {
+    const { id } = req.params;
+    
+    const mechanic = await prisma.mechanic.findUnique({
+      where: { id: Number(id) },
+      select: { 
+        id: true, 
+        name: true, 
+        email: true, 
+        photo: true, 
+        serviceId: true 
+      }
+    });
+    
+    if (mechanic) {
+      res.json(mechanic);
+    } else {
+      res.status(404).json({ error: 'Mechanic not found' });
+    }
+  } catch (error) {
+    console.error('Error fetching mechanic data:', error);
+    res.status(400).json({ error: error.message });
+  }
+});
+// ==================== АДМИНИСТРАТИВНЫЕ ENDPOINTS ====================
+
+// Удаление заявителя
+app.delete("/applicants/:id", async (req, res) => {
+  try {
+    const { id } = req.params;
+    
+    // Сначала удаляем все заявки заявителя
+    await prisma.request.deleteMany({
+      where: { applicantId: Number(id) },
+    });
+    
+    // Затем удаляем самого заявителя
+    await prisma.applicant.delete({
+      where: { id: Number(id) },
+    });
+    
+    res.json({ message: "Applicant deleted successfully" });
+  } catch (error) {
+    res.status(400).json({ error: error.message });
+  }
+});
+
+// Удаление сервиса
+app.delete("/services/:id", async (req, res) => {
+  try {
+    const { id } = req.params;
+    
+    // Сначала обнуляем serviceId у всех связанных записей
+    await prisma.request.updateMany({
+      where: { serviceId: Number(id) },
+      data: { serviceId: null },
+    });
+    
+    // Обнуляем serviceId у механиков
+    await prisma.mechanic.updateMany({
+      where: { serviceId: Number(id) },
+      data: { serviceId: null },
+    });
+    
+    // Обнуляем serviceId у менеджеров
+    await prisma.manager.updateMany({
+      where: { serviceId: Number(id) },
+      data: { serviceId: null },
+    });
+    
+    // Затем удаляем сервис
+    await prisma.service.delete({
+      where: { id: Number(id) },
+    });
+    
+    res.json({ message: "Service deleted successfully" });
+  } catch (error) {
+    res.status(400).json({ error: error.message });
+  }
+});
+
+// Удаление менеджера
+app.delete("/managers/:id", async (req, res) => {
+  try {
+    const { id } = req.params;
+    
+    // Обнуляем serviceId у связанного сервиса
+    await prisma.service.updateMany({
+      where: { manager: { id: Number(id) } },
+      data: { managerId: null },
+    });
+    
+    // Удаляем менеджера
+    await prisma.manager.delete({
+      where: { id: Number(id) },
+    });
+    
+    res.json({ message: "Manager deleted successfully" });
+  } catch (error) {
+    res.status(400).json({ error: error.message });
+  }
+});
+
+// Обновление менеджера (с возможностью изменения сервиса)
+app.put("/managers/:id/update", async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { name, email, password, serviceId } = req.body;
+    
+    const updateData = {};
+    if (name !== undefined) updateData.name = name;
+    if (email !== undefined) updateData.email = email;
+    if (password !== undefined && password.trim() !== '') {
+      updateData.password = password;
+    }
+    if (serviceId !== undefined) {
+      updateData.serviceId = serviceId === null ? null : Number(serviceId);
+    }
+    
+    const manager = await prisma.manager.update({
+      where: { id: Number(id) },
+      data: updateData,
+    });
+    
+    res.json(manager);
+  } catch (error) {
+    res.status(400).json({ error: error.message });
+  }
+});
+
+// Обновление механика (с возможностью изменения сервиса)
+app.put("/mechanics/:id/update", async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { name, email, password, serviceId } = req.body;
+    
+    const updateData = {};
+    if (name !== undefined) updateData.name = name;
+    if (email !== undefined) updateData.email = email;
+    if (password !== undefined && password.trim() !== '') {
+      updateData.password = password;
+    }
+    if (serviceId !== undefined) {
+      updateData.serviceId = Number(serviceId);
+    }
+    
+    const mechanic = await prisma.mechanic.update({
+      where: { id: Number(id) },
+      data: updateData,
+    });
+    
+    res.json(mechanic);
+  } catch (error) {
+    res.status(400).json({ error: error.message });
+  }
+});
+
+// Обновление сервиса
+app.put("/services/:id", async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { address, workTime } = req.body;
+    
+    const service = await prisma.service.update({
+      where: { id: Number(id) },
+      data: { address, workTime },
+    });
+    
+    res.json(service);
+  } catch (error) {
+    res.status(400).json({ error: error.message });
+  }
+});
+
+// Получение всех данных для администратора
+app.get("/admin/all-data", async (req, res) => {
+  try {
+    const [applicants, managers, mechanics, services, requests, transports] = await Promise.all([
+      prisma.applicant.findMany({ include: { requests: true } }),
+      prisma.manager.findMany({ include: { service: true } }),
+      prisma.mechanic.findMany({ include: { service: true, requests: true } }),
+      prisma.service.findMany({ include: { manager: true, mechanics: true, requests: true } }),
+      prisma.request.findMany({ 
+        include: { 
+          applicant: true, 
+          mechanic: true, 
+          transport: true, 
+          service: true 
+        } 
+      }),
+      prisma.transport.findMany({ include: { requests: true } }),
+    ]);
+    
+    res.json({
+      applicants,
+      managers,
+      mechanics,
+      services,
+      requests,
+      transports,
+    });
+  } catch (error) {
+    res.status(400).json({ error: error.message });
+  }
+});
+
+// ==================== АДМИНИСТРАТИВНЫЕ ENDPOINTS ====================
+
+// Удаление заявителя (добавьте этот эндпоинт)
+app.delete("/applicants/:id", async (req, res) => {
+  try {
+    const { id } = req.params;
+    
+    console.log(`Deleting applicant with ID: ${id}`);
+    
+    // Сначала проверяем, есть ли заявки у этого заявителя
+    const applicantRequests = await prisma.request.findMany({
+      where: { applicantId: Number(id) },
+    });
+    
+    if (applicantRequests.length > 0) {
+      return res.status(400).json({ 
+        error: "Cannot delete applicant with existing requests. Delete requests first." 
+      });
+    }
+    
+    // Удаляем заявителя
+    await prisma.applicant.delete({
+      where: { id: Number(id) },
+    });
+    
+    res.json({ message: "Applicant deleted successfully" });
+  } catch (error) {
+    console.error('Error deleting applicant:', error);
+    res.status(400).json({ error: error.message });
+  }
+});
+
+// Удаление сервиса (добавьте этот эндпоинт)
+app.delete("/services/:id", async (req, res) => {
+  try {
+    const { id } = req.params;
+    
+    console.log(`Deleting service with ID: ${id}`);
+    
+    // Проверяем, есть ли связанные менеджеры
+    const serviceManagers = await prisma.manager.findMany({
+      where: { serviceId: Number(id) },
+    });
+    
+    if (serviceManagers.length > 0) {
+      return res.status(400).json({ 
+        error: "Cannot delete service with assigned managers. Reassign managers first." 
+      });
+    }
+    
+    // Проверяем, есть ли связанные механики
+    const serviceMechanics = await prisma.mechanic.findMany({
+      where: { serviceId: Number(id) },
+    });
+    
+    if (serviceMechanics.length > 0) {
+      return res.status(400).json({ 
+        error: "Cannot delete service with assigned mechanics. Reassign mechanics first." 
+      });
+    }
+    
+    // Проверяем, есть ли связанные заявки
+    const serviceRequests = await prisma.request.findMany({
+      where: { serviceId: Number(id) },
+    });
+    
+    if (serviceRequests.length > 0) {
+      return res.status(400).json({ 
+        error: "Cannot delete service with assigned requests. Reassign requests first." 
+      });
+    }
+    
+    // Удаляем сервис
+    await prisma.service.delete({
+      where: { id: Number(id) },
+    });
+    
+    res.json({ message: "Service deleted successfully" });
+  } catch (error) {
+    console.error('Error deleting service:', error);
+    res.status(400).json({ error: error.message });
+  }
+});
+
+// Удаление менеджера (добавьте этот эндпоинт)
+app.delete("/managers/:id", async (req, res) => {
+  try {
+    const { id } = req.params;
+    
+    console.log(`Deleting manager with ID: ${id}`);
+    
+    // Проверяем, есть ли связанный сервис
+    const manager = await prisma.manager.findUnique({
+      where: { id: Number(id) },
+      include: { service: true }
+    });
+    
+    if (manager && manager.service) {
+      // Убираем менеджера из сервиса
+      await prisma.service.update({
+        where: { id: manager.serviceId },
+        data: { managerId: null }
+      });
+    }
+    
+    // Удаляем менеджера
+    await prisma.manager.delete({
+      where: { id: Number(id) },
+    });
+    
+    res.json({ message: "Manager deleted successfully" });
+  } catch (error) {
+    console.error('Error deleting manager:', error);
+    res.status(400).json({ error: error.message });
+  }
+});
+
+// Обновление менеджера (улучшенная версия)
+app.put("/managers/:id", async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { name, email, photo, password, serviceId } = req.body;
+    
+    console.log('Updating manager:', { 
+      id, 
+      name, 
+      email, 
+      serviceId,
+      photo: photo ? 'photo provided' : 'no photo' 
+    });
+    
+    const updateData = {};
+    if (name !== undefined) updateData.name = name;
+    if (email !== undefined) updateData.email = email;
+    
+    if (photo !== undefined) {
+      updateData.photo = photo;
+    }
+    
+    if (password && password.trim() !== '') {
+      updateData.password = password;
+    }
+    
+    if (serviceId !== undefined) {
+      updateData.serviceId = serviceId === null ? null : Number(serviceId);
+    }
+    
+    const manager = await prisma.manager.update({
+      where: { id: Number(id) },
+      data: updateData,
+    });
+    
+    console.log('Manager updated successfully:', manager);
+    res.json(manager);
+  } catch (error) {
+    console.error('Error updating manager:', error);
+    res.status(400).json({ error: error.message });
+  }
+});
+
+// Обновление сервиса (добавьте этот эндпоинт)
+app.put("/services/:id", async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { address, workTime } = req.body;
+    
+    console.log('Updating service:', { id, address, workTime });
+    
+    if (!address || address.trim() === '') {
+      return res.status(400).json({ error: "Address is required" });
+    }
+    
+    const service = await prisma.service.update({
+      where: { id: Number(id) },
+      data: { 
+        address: address.trim(),
+        workTime: workTime ? workTime.trim() : null 
+      },
+    });
+    
+    console.log('Service updated successfully:', service);
+    res.json(service);
+  } catch (error) {
+    console.error('Error updating service:', error);
+    res.status(400).json({ error: error.message });
+  }
+});
+
+// ==================== ИСПРАВЛЕННЫЕ ЭНДПОИНТЫ ДЛЯ АДМИНА ====================
+
+// Удаление сервиса (исправленная версия)
+app.delete("/services/:id", async (req, res) => {
+  try {
+    const { id } = req.params;
+    
+    console.log(`Deleting service with ID: ${id}`);
+    
+    // Проверяем, есть ли связанные менеджеры
+    const serviceManagers = await prisma.manager.findMany({
+      where: { serviceId: Number(id) },
+    });
+    
+    // Проверяем, есть ли связанные механики
+    const serviceMechanics = await prisma.mechanic.findMany({
+      where: { serviceId: Number(id) },
+    });
+    
+    // Проверяем, есть ли связанные заявки
+    const serviceRequests = await prisma.request.findMany({
+      where: { serviceId: Number(id) },
+    });
+    
+    // Если есть связанные данные, не удаляем
+    if (serviceManagers.length > 0 || serviceMechanics.length > 0 || serviceRequests.length > 0) {
+      return res.status(400).json({ 
+        error: "Cannot delete service with assigned managers, mechanics or requests. Reassign them first." 
+      });
+    }
+    
+    // Удаляем сервис
+    await prisma.service.delete({
+      where: { id: Number(id) },
+    });
+    
+    res.json({ message: "Service deleted successfully" });
+  } catch (error) {
+    console.error('Error deleting service:', error);
+    res.status(400).json({ error: error.message });
+  }
+});
+
+// Обновление сервиса (исправленная версия)
+app.put("/services/:id", async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { address, workTime } = req.body;
+    
+    console.log('Updating service:', { id, address, workTime });
+    
+    if (!address || address.trim() === '') {
+      return res.status(400).json({ error: "Address is required" });
+    }
+    
+    const service = await prisma.service.update({
+      where: { id: Number(id) },
+      data: { 
+        address: address.trim(),
+        workTime: workTime ? workTime.trim() : "" 
+      },
+    });
+    
+    console.log('Service updated successfully:', service);
+    res.json(service);
+  } catch (error) {
+    console.error('Error updating service:', error);
+    res.status(400).json({ error: error.message });
+  }
+});
+
+// Создание менеджера (исправленная версия)
+app.post("/managers", async (req, res) => {
+  try {
+    const { name, email, password, serviceId, photo } = req.body;
+    
+    console.log('Creating manager with data:', {
+      name, email, serviceId, photo: photo ? 'photo provided' : 'no photo'
+    });
+    
+    const managerData = {
+      name,
+      email,
+      password,
+      role: "manager",
+      photo: photo || null,
+    };
+    
+    // Добавляем serviceId только если он указан и не пустой
+    if (serviceId !== undefined && serviceId !== null && serviceId !== "") {
+      managerData.serviceId = Number(serviceId);
+    }
+    
+    const manager = await prisma.manager.create({
+      data: managerData,
+    });
+    
+    console.log('Manager created successfully:', manager);
+    res.json(manager);
+  } catch (error) {
+    console.error('Error creating manager:', error);
+    res.status(400).json({ error: error.message });
+  }
+});
+
+// Создание механика (исправленная версия)
+app.post("/mechanics", async (req, res) => {
+  try {
+    const { name, email, password, serviceId, photo } = req.body;
+    
+    console.log('Creating mechanic with data:', {
+      name, email, serviceId, photo: photo ? 'photo provided' : 'no photo'
+    });
+    
+    const mechanicData = {
+      name,
+      email,
+      password,
+      role: "mechanic",
+      photo: photo || null,
+    };
+    
+    // ВАЖНО: serviceId обязателен для механика согласно схеме
+    if (serviceId !== undefined && serviceId !== null && serviceId !== "") {
+      mechanicData.serviceId = Number(serviceId);
+    } else {
+      // Если serviceId не указан, создаем временный сервис или используем существующий
+      // Найдем первый доступный сервис
+      const firstService = await prisma.service.findFirst();
+      if (firstService) {
+        mechanicData.serviceId = firstService.id;
+      } else {
+        // Если нет сервисов, создаем новый
+        const newService = await prisma.service.create({
+          data: {
+            address: "Автосервис по умолчанию",
+            workTime: "09:00-18:00"
+          }
+        });
+        mechanicData.serviceId = newService.id;
+      }
+    }
+    
+    const mechanic = await prisma.mechanic.create({
+      data: mechanicData,
+    });
+    
+    console.log('Mechanic created successfully:', mechanic);
+    res.json(mechanic);
+  } catch (error) {
+    console.error('Error creating mechanic:', error);
+    res.status(400).json({ error: error.message });
+  }
+});
+
+// Обновление менеджера с serviceId
+app.put("/managers/:id", async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { name, email, password, serviceId, photo } = req.body;
+    
+    console.log('Updating manager with serviceId:', { 
+      id, 
+      name, 
+      email, 
+      serviceId,
+      photo: photo ? 'photo provided' : 'no photo' 
+    });
+    
+    const updateData = {};
+    
+    if (name !== undefined) updateData.name = name;
+    if (email !== undefined) updateData.email = email;
+    if (photo !== undefined) updateData.photo = photo;
+    
+    if (password && password.trim() !== '') {
+      updateData.password = password;
+    }
+    
+    if (serviceId !== undefined) {
+      if (serviceId === null || serviceId === "" || serviceId === "null") {
+        updateData.serviceId = null;
+      } else {
+        updateData.serviceId = Number(serviceId);
+      }
+    }
+    
+    const manager = await prisma.manager.update({
+      where: { id: Number(id) },
+      data: updateData,
+    });
+    
+    console.log('Manager updated successfully:', manager);
+    res.json(manager);
+  } catch (error) {
+    console.error('Error updating manager:', error);
+    res.status(400).json({ error: error.message });
+  }
+});
+
+// Обновление механика с serviceId
+app.put("/mechanics/:id", async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { name, email, password, serviceId, photo } = req.body;
+    
+    console.log('Updating mechanic with serviceId:', { 
+      id, 
+      name, 
+      email, 
+      serviceId,
+      photo: photo ? 'photo provided' : 'no photo' 
+    });
+    
+    const updateData = {};
+    
+    if (name !== undefined) updateData.name = name;
+    if (email !== undefined) updateData.email = email;
+    if (photo !== undefined) updateData.photo = photo;
+    
+    if (password && password.trim() !== '') {
+      updateData.password = password;
+    }
+    
+    if (serviceId !== undefined) {
+      if (serviceId === null || serviceId === "" || serviceId === "null") {
+        return res.status(400).json({ error: "ServiceId is required for mechanic" });
+      }
+      updateData.serviceId = Number(serviceId);
+    }
+    
+    const mechanic = await prisma.mechanic.update({
+      where: { id: Number(id) },
+      data: updateData,
+    });
+    
+    console.log('Mechanic updated successfully:', mechanic);
+    res.json(mechanic);
+  } catch (error) {
+    console.error('Error updating mechanic:', error);
+    res.status(400).json({ error: error.message });
+  }
+});
+
+// Удаление менеджера (исправленная версия)
+app.delete("/managers/:id", async (req, res) => {
+  try {
+    const { id } = req.params;
+    
+    console.log(`Deleting manager with ID: ${id}`);
+    
+    // Находим менеджера
+    const manager = await prisma.manager.findUnique({
+      where: { id: Number(id) },
+    });
+    
+    if (!manager) {
+      return res.status(404).json({ error: "Manager not found" });
+    }
+    
+    // Если у менеджера есть сервис, обнуляем managerId в сервисе
+    if (manager.serviceId) {
+      await prisma.service.update({
+        where: { id: manager.serviceId },
+        data: { managerId: null }
+      });
+    }
+    
+    // Удаляем менеджера
+    await prisma.manager.delete({
+      where: { id: Number(id) },
+    });
+    
+    res.json({ message: "Manager deleted successfully" });
+  } catch (error) {
+    console.error('Error deleting manager:', error);
+    res.status(400).json({ error: error.message });
+  }
+});
+
+// Получение всех сервисов для выпадающего списка
+app.get("/services/all", async (req, res) => {
+  try {
+    const services = await prisma.service.findMany({
+      select: {
+        id: true,
+        address: true,
+        workTime: true
+      },
+      orderBy: {
+        address: 'asc'
+      }
+    });
+    
+    console.log(`Returning ${services.length} services for dropdown`);
+    res.json(services);
+  } catch (error) {
+    console.error('Error fetching services for dropdown:', error);
+    res.status(400).json({ error: error.message });
+  }
+});
+
+// ==================== ИСПРАВЛЕННЫЕ ЭНДПОИНТЫ ====================
+
+// Создание механика с исправленной логикой
+app.post("/mechanics", async (req, res) => {
+  try {
+    const { name, email, password, serviceId, photo } = req.body;
+    
+    console.log('Creating mechanic with data:', {
+      name, email, serviceId, photo: photo ? 'photo provided' : 'no photo'
+    });
+    
+    // ВАЖНО: Если serviceId не указан, создаем дефолтный сервис или используем существующий
+    let finalServiceId = null;
+    
+    if (serviceId !== undefined && serviceId !== null && serviceId !== "") {
+      finalServiceId = Number(serviceId);
+    } else {
+      // Находим первый доступный сервис
+      const firstService = await prisma.service.findFirst();
+      if (firstService) {
+        finalServiceId = firstService.id;
+        console.log('Using existing service for mechanic:', firstService.id);
+      } else {
+        // Если нет сервисов, создаем новый
+        const newService = await prisma.service.create({
+          data: {
+            address: "Автосервис по умолчанию",
+            workTime: "09:00-18:00"
+          }
+        });
+        finalServiceId = newService.id;
+        console.log('Created default service for mechanic:', newService.id);
+      }
+    }
+    
+    const mechanic = await prisma.mechanic.create({
+      data: { 
+        name, 
+        role: "mechanic", 
+        photo: photo || null, 
+        password, 
+        email, 
+        serviceId: finalServiceId
+      },
+    });
+    
+    console.log('Mechanic created successfully:', mechanic);
+    res.json(mechanic);
+  } catch (error) {
+    console.error('Error creating mechanic:', error);
+    res.status(400).json({ error: error.message });
+  }
+});
+
+// Создание менеджера с исправленной логикой
+app.post("/managers", async (req, res) => {
+  try {
+    const { name, email, password, serviceId, photo } = req.body;
+    
+    console.log('Creating manager with data:', {
+      name, email, serviceId, photo: photo ? 'photo provided' : 'no photo'
+    });
+    
+    const managerData = {
+      name,
+      email,
+      password,
+      role: "manager",
+      photo: photo || null,
+    };
+    
+    // serviceId для менеджера может быть null
+    if (serviceId !== undefined && serviceId !== null && serviceId !== "") {
+      managerData.serviceId = Number(serviceId);
+    }
+    
+    const manager = await prisma.manager.create({
+      data: managerData,
+    });
+    
+    console.log('Manager created successfully:', manager);
+    res.json(manager);
+  } catch (error) {
+    console.error('Error creating manager:', error);
+    res.status(400).json({ error: error.message });
+  }
+});
+
+// Удаление сервиса (упрощенная версия)
+app.delete("/services/:id", async (req, res) => {
+  try {
+    const { id } = req.params;
+    
+    console.log(`Deleting service with ID: ${id}`);
+    
+    // Не позволяем удалять сервисы, у которых есть связанные данные
+    const service = await prisma.service.findUnique({
+      where: { id: Number(id) },
+      include: {
+        manager: true,
+        mechanics: true,
+        requests: true
+      }
+    });
+    
+    if (!service) {
+      return res.status(404).json({ error: "Service not found" });
+    }
+    
+    // Проверяем, есть ли связанные данные
+    if (service.manager || service.mechanics.length > 0 || service.requests.length > 0) {
+      let errorMessage = "Cannot delete service because it has:";
+      if (service.manager) errorMessage += " assigned manager,";
+      if (service.mechanics.length > 0) errorMessage += " assigned mechanics,";
+      if (service.requests.length > 0) errorMessage += " assigned requests,";
+      
+      errorMessage = errorMessage.slice(0, -1); // Убираем последнюю запятую
+      return res.status(400).json({ error: errorMessage });
+    }
+    
+    // Удаляем сервис
+    await prisma.service.delete({
+      where: { id: Number(id) },
+    });
+    
+    res.json({ message: "Service deleted successfully" });
+  } catch (error) {
+    console.error('Error deleting service:', error);
+    res.status(400).json({ error: error.message });
+  }
+});
+
+// Обновление сервиса
+app.put("/services/:id", async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { address, workTime } = req.body;
+    
+    console.log('Updating service:', { id, address, workTime });
+    
+    if (!address || address.trim() === '') {
+      return res.status(400).json({ error: "Address is required" });
+    }
+    
+    const service = await prisma.service.update({
+      where: { id: Number(id) },
+      data: { 
+        address: address.trim(),
+        workTime: workTime ? workTime.trim() : "" 
+      },
+    });
+    
+    console.log('Service updated successfully:', service);
+    res.json(service);
+  } catch (error) {
+    console.error('Error updating service:', error);
+    res.status(400).json({ error: error.message });
+  }
+});
+
+// Удаление менеджера
+app.delete("/managers/:id", async (req, res) => {
+  try {
+    const { id } = req.params;
+    
+    console.log(`Deleting manager with ID: ${id}`);
+    
+    // Находим менеджера
+    const manager = await prisma.manager.findUnique({
+      where: { id: Number(id) },
+    });
+    
+    if (!manager) {
+      return res.status(404).json({ error: "Manager not found" });
+    }
+    
+    // Удаляем менеджера
+    await prisma.manager.delete({
+      where: { id: Number(id) },
+    });
+    
+    res.json({ message: "Manager deleted successfully" });
+  } catch (error) {
+    console.error('Error deleting manager:', error);
+    res.status(400).json({ error: error.message });
+  }
+});
+
+// Обновление менеджера
+app.put("/managers/:id", async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { name, email, password, serviceId, photo } = req.body;
+    
+    console.log('Updating manager:', { 
+      id, 
+      name, 
+      email, 
+      serviceId,
+      photo: photo ? 'photo provided' : 'no photo' 
+    });
+    
+    const updateData = {};
+    
+    if (name !== undefined) updateData.name = name;
+    if (email !== undefined) updateData.email = email;
+    if (photo !== undefined) updateData.photo = photo;
+    
+    if (password && password.trim() !== '') {
+      updateData.password = password;
+    }
+    
+    if (serviceId !== undefined) {
+      if (serviceId === null || serviceId === "" || serviceId === "null") {
+        updateData.serviceId = null;
+      } else {
+        updateData.serviceId = Number(serviceId);
+      }
+    }
+    
+    const manager = await prisma.manager.update({
+      where: { id: Number(id) },
+      data: updateData,
+    });
+    
+    console.log('Manager updated successfully:', manager);
+    res.json(manager);
+  } catch (error) {
+    console.error('Error updating manager:', error);
+    res.status(400).json({ error: error.message });
+  }
+});
+
+// Обновление механика
+app.put("/mechanics/:id", async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { name, email, password, serviceId, photo } = req.body;
+    
+    console.log('Updating mechanic:', { 
+      id, 
+      name, 
+      email, 
+      serviceId,
+      photo: photo ? 'photo provided' : 'no photo' 
+    });
+    
+    const updateData = {};
+    
+    if (name !== undefined) updateData.name = name;
+    if (email !== undefined) updateData.email = email;
+    if (photo !== undefined) updateData.photo = photo;
+    
+    if (password && password.trim() !== '') {
+      updateData.password = password;
+    }
+    
+    // serviceId для механика обязателен
+    if (serviceId !== undefined && serviceId !== null && serviceId !== "") {
+      updateData.serviceId = Number(serviceId);
+    }
+    
+    const mechanic = await prisma.mechanic.update({
+      where: { id: Number(id) },
+      data: updateData,
+    });
+    
+    console.log('Mechanic updated successfully:', mechanic);
+    res.json(mechanic);
+  } catch (error) {
+    console.error('Error updating mechanic:', error);
+    res.status(400).json({ error: error.message });
+  }
+});
+
+// Получение всех сервисов для выпадающего списка
+app.get("/services/all", async (req, res) => {
+  try {
+    const services = await prisma.service.findMany({
+      select: {
+        id: true,
+        address: true,
+        workTime: true
+      },
+      orderBy: {
+        address: 'asc'
+      }
+    });
+    
+    console.log(`Returning ${services.length} services for dropdown`);
+    res.json(services);
+  } catch (error) {
+    console.error('Error fetching services for dropdown:', error);
+    res.status(400).json({ error: error.message });
+  }
+});
+
+// В файле сервера (например, server.js)
+app.delete("/services/:id/cascade", async (req, res) => {
+  try {
+    const { id } = req.params;
+    
+    console.log(`Каскадное удаление сервиса ID: ${id}`);
+    
+    // 1. Находим сервис
+    const service = await prisma.service.findUnique({
+      where: { id: Number(id) },
+      include: {
+        requests: true,
+        mechanics: true,
+        manager: true
+      }
+    });
+    
+    if (!service) {
+      return res.status(404).json({ error: "Service not found" });
+    }
+    
+    // 2. Удаляем все заявки этого сервиса
+    for (const request of service.requests) {
+      await prisma.request.delete({
+        where: { id: request.id }
+      });
+    }
+    
+    // 3. Удаляем всех механиков этого сервиса
+    for (const mechanic of service.mechanics) {
+      await prisma.mechanic.delete({
+        where: { id: mechanic.id }
+      });
+    }
+    
+    // 4. Удаляем менеджера этого сервиса (если есть)
+    if (service.manager) {
+      await prisma.manager.delete({
+        where: { id: service.manager.id }
+      });
+    }
+    
+    // 5. Удаляем сам сервис
+    await prisma.service.delete({
+      where: { id: Number(id) }
+    });
+    
+    res.json({ 
+      message: "Service and all related data deleted successfully",
+      deleted: {
+        serviceId: service.id,
+        address: service.address,
+        requests: service.requests.length,
+        mechanics: service.mechanics.length,
+        manager: service.manager ? 1 : 0
+      }
+    });
+    
+  } catch (error) {
+    console.error('Error in cascade delete:', error);
+    res.status(400).json({ error: error.message });
+  }
+});
+
+// ==================== СЕРВЕР ====================
+app.listen(PORT, () => {
+  console.log(`🚀 Server running on http://localhost:${PORT}`);
+});
