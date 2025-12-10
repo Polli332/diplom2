@@ -25,14 +25,18 @@ class _ManagerMenuState extends State<ManagerMenu> with SingleTickerProviderStat
   List<Mechanic> mechanics = [];
   List<Transport> transports = [];
   List<Applicant> applicants = [];
+  List<Service> services = [];
   bool _isAccountPanelOpen = false;
   String _sortOrder = 'newest';
   String? _statusFilter;
   String? _mechanicFilter;
+  String? _transportFilter;
   bool _isLoading = true;
   bool _photoLoading = false;
 
   late TabController _tabController;
+
+  // Изменено: убрана переменная _showStatisticsPanel
 
   final TextEditingController _nameController = TextEditingController();
   final TextEditingController _emailController = TextEditingController();
@@ -42,7 +46,13 @@ class _ManagerMenuState extends State<ManagerMenu> with SingleTickerProviderStat
   final TextEditingController _mechanicPasswordController = TextEditingController();
   String? _selectedMechanicPhotoBase64;
 
-  final List<String> _statusList = ['новая', 'принята', 'в работе', 'отклонена'];
+  final List<String> _statusList = ['новая', 'принята', 'в работе', 'временно отклонена', 'завершена'];
+  final List<String> _transportTypes = [
+    'троллейбусы',
+    'электробусы',
+    'трамваи',
+    'электрогрузовики'
+  ];
 
   @override
   void initState() {
@@ -72,38 +82,15 @@ class _ManagerMenuState extends State<ManagerMenu> with SingleTickerProviderStat
     });
 
     try {
-      // Пробуем загрузить фото напрямую из данных менеджера
-      final managerResponse = await http.get(
-        Uri.parse('$baseUrl/managers/$userId'),
+      final response = await http.get(
+        Uri.parse('$baseUrl/user-data/manager/$userId'),
       );
 
-      if (managerResponse.statusCode == 200) {
-        final managerData = json.decode(managerResponse.body);
+      if (response.statusCode == 200) {
+        final userData = json.decode(response.body);
         
-        if (managerData['photo'] != null && managerData['photo'].isNotEmpty) {
-          final String photoBase64 = managerData['photo'];
-          
-          // Сохраняем в SharedPreferences и состояние
-          final prefs = await SharedPreferences.getInstance();
-          await prefs.setString('user_photo', photoBase64);
-          
-          setState(() {
-            userPhoto = photoBase64;
-          });
-          return;
-        }
-      }
-
-      // Если в данных менеджера нет фото, пробуем отдельный эндпоинт
-      final photoResponse = await http.get(
-        Uri.parse('$baseUrl/user-photo/manager/$userId'),
-      );
-
-      if (photoResponse.statusCode == 200) {
-        final photoData = json.decode(photoResponse.body);
-        
-        if (photoData['photo'] != null && photoData['photo'].isNotEmpty) {
-          final String photoBase64 = photoData['photo'];
+        if (userData['photo'] != null && userData['photo'].isNotEmpty) {
+          final String photoBase64 = userData['photo'];
           
           final prefs = await SharedPreferences.getInstance();
           await prefs.setString('user_photo', photoBase64);
@@ -115,10 +102,10 @@ class _ManagerMenuState extends State<ManagerMenu> with SingleTickerProviderStat
         }
       }
 
-      // Если фото нет нигде
       _setDefaultPhoto();
 
     } catch (e) {
+      print('Ошибка загрузки фото пользователя: $e');
       _setDefaultPhoto();
     } finally {
       setState(() {
@@ -198,7 +185,6 @@ class _ManagerMenuState extends State<ManagerMenu> with SingleTickerProviderStat
     });
 
     try {
-      // Обновляем фото в данных менеджера
       final response = await http.put(
         Uri.parse('$baseUrl/managers/$userId'),
         headers: {'Content-Type': 'application/json'},
@@ -208,18 +194,15 @@ class _ManagerMenuState extends State<ManagerMenu> with SingleTickerProviderStat
       );
       
       if (response.statusCode == 200) {
-        // НЕМЕДЛЕННО обновляем состояние
         setState(() {
           userPhoto = base64Image;
         });
         
-        // Сохраняем в SharedPreferences
         final prefs = await SharedPreferences.getInstance();
         await prefs.setString('user_photo', base64Image);
         
         _showSuccess('Фото профиля обновлено');
         
-        // ПЕРЕЗАГРУЖАЕМ ДАННЫЕ ДЛЯ ПРОВЕРКИ
         await _loadUserPhoto();
       } else {
         _showError('Ошибка сервера: ${response.statusCode}');
@@ -269,7 +252,6 @@ class _ManagerMenuState extends State<ManagerMenu> with SingleTickerProviderStat
       });
 
       if (userId != null) {
-        // ПЕРВОЕ ДЕЛО - ЗАГРУЖАЕМ ФОТО С СЕРВЕРА
         await _loadUserPhoto();
         await _loadManagerService();
       } else {
@@ -291,14 +273,13 @@ class _ManagerMenuState extends State<ManagerMenu> with SingleTickerProviderStat
           serviceId = managerData['serviceId'];
         });
         
-        if (serviceId != null) {
-          await _loadServiceDetails();
-        }
+        await _loadServiceDetails();
         await _loadAllData();
       } else {
         setState(() => _isLoading = false);
       }
     } catch (e) {
+      print('Ошибка загрузки данных менеджера: $e');
       setState(() => _isLoading = false);
     }
   }
@@ -313,36 +294,41 @@ class _ManagerMenuState extends State<ManagerMenu> with SingleTickerProviderStat
         });
       }
     } catch (e) {
+      print('Ошибка загрузки деталей сервиса: $e');
       setState(() {
         serviceAddress = 'Адрес не указан';
       });
     }
   }
 
+  // ОБНОВЛЕННЫЙ МЕТОД ЗАГРУЗКИ ДАННЫХ
   Future<void> _loadAllData() async {
     try {
       await Future.wait([
-        _loadServiceRequests(),
+        _loadAllRequests(),
         _loadServiceMechanics(),
         _loadTransports(),
         _loadApplicants(),
+        _loadServices(),
       ]);
       setState(() => _isLoading = false);
     } catch (e) {
+      print('Ошибка загрузки всех данных: $e');
       setState(() => _isLoading = false);
     }
   }
 
-  Future<void> _loadServiceRequests() async {
+  // ИЗМЕНЕН МЕТОД ЗАГРУЗКИ ЗАЯВОК - ЗАГРУЖАЕМ ВСЕ ЗАЯВКИ
+  Future<void> _loadAllRequests() async {
     try {
       final response = await http.get(Uri.parse('$baseUrl/requests'));
       
       if (response.statusCode == 200) {
         final List<dynamic> data = json.decode(response.body);
-        List<Request> allRequests = data.map((item) => Request.fromJson(item)).toList();
-        
         setState(() {
-          requests = allRequests.where((request) => request.serviceId == serviceId).toList();
+          requests = data.map((item) => Request.fromJson(item)).toList();
+          // НЕ фильтруем по serviceId - показываем все заявки
+          print('Загружено ${requests.length} заявок для менеджера');
         });
       }
     } catch (e) {
@@ -357,8 +343,13 @@ class _ManagerMenuState extends State<ManagerMenu> with SingleTickerProviderStat
         final List<dynamic> data = json.decode(response.body);
         List<Mechanic> allMechanics = data.map((item) => Mechanic.fromJson(item)).toList();
         
+        // Фильтруем механиков по serviceId только если serviceId не null
         setState(() {
-          mechanics = allMechanics.where((mechanic) => mechanic.serviceId == serviceId).toList();
+          if (serviceId != null) {
+            mechanics = allMechanics.where((mechanic) => mechanic.serviceId == serviceId).toList();
+          } else {
+            mechanics = allMechanics;
+          }
         });
       }
     } catch (e) {
@@ -394,180 +385,51 @@ class _ManagerMenuState extends State<ManagerMenu> with SingleTickerProviderStat
     }
   }
 
-  // ИСПРАВЛЕННЫЙ МЕТОД ПОКАЗА ДЕТАЛЕЙ ЗАЯВКИ
+  Future<void> _loadServices() async {
+    try {
+      final response = await http.get(Uri.parse('$baseUrl/services'));
+      if (response.statusCode == 200) {
+        final List<dynamic> data = json.decode(response.body);
+        setState(() {
+          services = data.map((item) => Service.fromJson(item)).toList();
+        });
+      }
+    } catch (e) {
+      print('Error loading services: $e');
+    }
+  }
+
+  // ДОБАВЛЕН МЕТОД ДЛЯ ПОКАЗА СТАТИСТИКИ НА ВЕСЬ ЭКРАН
+  void _openStatisticsScreen() {
+    // Закрываем панель профиля
+    setState(() {
+      _isAccountPanelOpen = false;
+    });
+    
+    // Открываем статистику на весь экран
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        fullscreenDialog: true,
+        builder: (context) => StatisticsScreen(
+          requests: requests,
+        ),
+      ),
+    );
+  }
+
+  // НОВЫЙ МЕТОД ДЛЯ ПОКАЗА ДЕТАЛЕЙ ЗАЯВКИ ВО ВЕСЬ ЭКРАН (как у заявителя)
   void _showRequestDetails(Request request) {
-    final applicant = request.applicant != null 
-        ? Applicant.fromJson(request.applicant!)
-        : applicants.firstWhere(
-            (a) => a.id == request.applicantId,
-            orElse: () => Applicant(id: 0, name: 'Неизвестно', email: 'Неизвестно'),
-          );
-        
-    final transport = request.transport != null
-        ? Transport.fromJson(request.transport!)
-        : transports.firstWhere(
-            (t) => t.id == request.transportId,
-            orElse: () => Transport(id: 0, type: 'Неизвестно', model: 'Неизвестно', serial: 'Неизвестно'),
-          );
-
-    final mechanic = _getRequestMechanic(request);
-
-    showDialog(
-      context: context,
-      builder: (BuildContext context) {
-        return Dialog(
-          backgroundColor: Colors.transparent,
-          child: Container(
-            width: MediaQuery.of(context).size.width * 0.95,
-            padding: const EdgeInsets.all(16),
-            decoration: BoxDecoration(
-              color: Colors.white,
-              borderRadius: BorderRadius.circular(16),
-              boxShadow: [
-                BoxShadow(
-                  color: Colors.black.withOpacity(0.2),
-                  blurRadius: 10,
-                  spreadRadius: 2,
-                ),
-              ],
-            ),
-            child: SingleChildScrollView(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  const Text(
-                    'Детали заявки',
-                    style: TextStyle(
-                      fontSize: 20,
-                      fontWeight: FontWeight.bold,
-                      color: Colors.blue,
-                    ),
-                  ),
-                  const SizedBox(height: 16),
-                  _buildDetailRow('Номер заявки:', '#${request.id}'),
-                  _buildDetailRow('Проблема:', request.problem),
-                  _buildDetailRow('Статус:', request.status),
-                  _buildDetailRow('Дата создания:', 
-                    '${request.submittedAt.day}.${request.submittedAt.month}.${request.submittedAt.year} ${request.submittedAt.hour}:${request.submittedAt.minute.toString().padLeft(2, '0')}'),
-                  
-                  const SizedBox(height: 12),
-                  const Text('Данные заявителя:', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
-                  _buildDetailRow('Имя:', applicant.name),
-                  _buildDetailRow('Email:', applicant.email),
-                  
-                  const SizedBox(height: 12),
-                  const Text('Данные транспорта:', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
-                  _buildDetailRow('Тип:', transport.type),
-                  _buildDetailRow('Модель:', transport.model),
-                  _buildDetailRow('Серийный номер:', transport.serial),
-                  
-                  const SizedBox(height: 12),
-                  const Text('Назначенный механик:', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
-                  _buildDetailRow('Имя:', mechanic?.name ?? 'Не назначен'),
-                  _buildDetailRow('Email:', mechanic?.email ?? 'Не назначен'),
-                  
-                  if (transport.photo != null && transport.photo!.isNotEmpty) ...[
-                    const SizedBox(height: 12),
-                    const Text(
-                      'Фото транспорта:',
-                      style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
-                    ),
-                    const SizedBox(height: 8),
-                    Container(
-                      height: 150,
-                      width: double.infinity,
-                      decoration: BoxDecoration(
-                        border: Border.all(color: Colors.grey),
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                      child: ClipRRect(
-                        borderRadius: BorderRadius.circular(12),
-                        child: Image.memory(
-                          base64Decode(transport.photo!),
-                          fit: BoxFit.cover,
-                          errorBuilder: (context, error, stackTrace) {
-                            return const Center(
-                              child: Column(
-                                mainAxisAlignment: MainAxisAlignment.center,
-                                children: [
-                                  Icon(Icons.error, color: Colors.red, size: 30),
-                                  SizedBox(height: 8),
-                                  Text('Ошибка загрузки изображения', style: TextStyle(fontSize: 12)),
-                                ],
-                              ),
-                            );
-                          },
-                        ),
-                      ),
-                    ),
-                  ],
-                  
-                  if (request.closedAt != null) ...[
-                    const SizedBox(height: 12),
-                    _buildDetailRow('Дата закрытия:', 
-                      '${request.closedAt!.day}.${request.closedAt!.month}.${request.closedAt!.year}'),
-                  ],
-                  
-                  const SizedBox(height: 20),
-                  // ИСПРАВЛЕННЫЕ КНОПКИ - ТЕПЕРЬ В КОЛОНКУ ДЛЯ МАЛЕНЬКИХ ЭКРАНОВ
-                  Column(
-                    children: [
-                      SizedBox(
-                        width: double.infinity,
-                        child: ElevatedButton(
-                          onPressed: () => Navigator.of(context).pop(),
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: Colors.grey,
-                            foregroundColor: Colors.white,
-                            padding: const EdgeInsets.symmetric(vertical: 12),
-                          ),
-                          child: const Text('Закрыть'),
-                        ),
-                      ),
-                      const SizedBox(height: 8),
-                      if (request.status != 'отклонена')
-                        SizedBox(
-                          width: double.infinity,
-                          child: ElevatedButton(
-                            onPressed: () {
-                              Navigator.of(context).pop();
-                              _showMechanicAssignmentDialog(request);
-                            },
-                            style: ElevatedButton.styleFrom(
-                              backgroundColor: Colors.blue,
-                              foregroundColor: Colors.white,
-                              padding: const EdgeInsets.symmetric(vertical: 12),
-                            ),
-                            child: const Text('Назначить механика'),
-                          ),
-                        ),
-                      if (request.status != 'отклонена') ...[
-                        const SizedBox(height: 8),
-                        SizedBox(
-                          width: double.infinity,
-                          child: ElevatedButton(
-                            onPressed: () {
-                              Navigator.of(context).pop();
-                              _showStatusChangeDialog(request);
-                            },
-                            style: ElevatedButton.styleFrom(
-                              backgroundColor: Colors.orange,
-                              foregroundColor: Colors.white,
-                              padding: const EdgeInsets.symmetric(vertical: 12),
-                            ),
-                            child: const Text('Сменить статус'),
-                          ),
-                        ),
-                      ],
-                    ],
-                  ),
-                ],
-              ),
-            ),
-          ),
-        );
-      },
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        fullscreenDialog: true,
+        builder: (context) => RequestDetailsScreen(
+          request: request,
+          transports: transports,
+          services: services,
+          mechanics: mechanics,
+          onAssignMechanic: () => _showMechanicAssignmentDialog(request),
+        ),
+      ),
     );
   }
 
@@ -636,61 +498,6 @@ class _ManagerMenuState extends State<ManagerMenu> with SingleTickerProviderStat
     );
   }
 
-  void _showStatusChangeDialog(Request request) {
-    String selectedStatus = request.status;
-
-    showDialog(
-      context: context,
-      builder: (BuildContext context) {
-        return StatefulBuilder(
-          builder: (context, setDialogState) {
-            return AlertDialog(
-              title: const Text('Сменить статус'),
-              content: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  const Text('Выберите новый статус заявки:'),
-                  const SizedBox(height: 16),
-                  DropdownButtonFormField<String>(
-                    value: selectedStatus,
-                    items: _statusList.map((String status) {
-                      return DropdownMenuItem(
-                        value: status,
-                        child: Text(status),
-                      );
-                    }).toList(),
-                    onChanged: (String? newValue) {
-                      setDialogState(() {
-                        selectedStatus = newValue!;
-                      });
-                    },
-                    decoration: const InputDecoration(
-                      labelText: 'Статус',
-                      border: OutlineInputBorder(),
-                    ),
-                  ),
-                ],
-              ),
-              actions: [
-                TextButton(
-                  onPressed: () => Navigator.of(context).pop(),
-                  child: const Text('Отмена'),
-                ),
-                ElevatedButton(
-                  onPressed: () {
-                    _updateRequestStatus(request, selectedStatus);
-                    Navigator.of(context).pop();
-                  },
-                  child: const Text('Сохранить'),
-                ),
-              ],
-            );
-          },
-        );
-      },
-    );
-  }
-
   Future<void> _assignMechanicToRequest(Request request, int mechanicId) async {
     try {
       final response = await http.put(
@@ -702,7 +509,7 @@ class _ManagerMenuState extends State<ManagerMenu> with SingleTickerProviderStat
       );
 
       if (response.statusCode == 200) {
-        await _loadServiceRequests();
+        await _loadAllRequests();
         _showSuccess('Механик успешно назначен');
       } else {
         _showError('Ошибка назначения механика: ${response.statusCode}');
@@ -723,7 +530,7 @@ class _ManagerMenuState extends State<ManagerMenu> with SingleTickerProviderStat
       );
 
       if (response.statusCode == 200) {
-        await _loadServiceRequests();
+        await _loadAllRequests();
         _showSuccess('Механик удален из заявки');
       } else {
         _showError('Ошибка удаления механика: ${response.statusCode}');
@@ -732,42 +539,6 @@ class _ManagerMenuState extends State<ManagerMenu> with SingleTickerProviderStat
       _showError('Ошибка удаления механика: $e');
     }
   }
-
-  // ИСПРАВЛЕННЫЙ МЕТОД ОБНОВЛЕНИЯ СТАТУСА ЗАЯВКИ
-  // ИСПРАВЛЕННЫЙ МЕТОД ОБНОВЛЕНИЯ СТАТУСА ЗАЯВКИ
-Future<void> _updateRequestStatus(Request request, String newStatus) async {
-  try {
-    final Map<String, dynamic> updateData = {'status': newStatus};
-    
-    if (newStatus == 'отклонена') {
-      updateData['closedAt'] = DateTime.now().toIso8601String();
-    } else if (newStatus == 'новая') {
-      // Если статус меняется обратно на "новая", убираем дату закрытия
-      updateData['closedAt'] = null;
-    }
-
-    print('Updating request ${request.id} with status: $newStatus');
-    print('Update data: $updateData');
-
-    final response = await http.put(
-      Uri.parse('$baseUrl/requests/${request.id}'),
-      headers: {'Content-Type': 'application/json'},
-      body: json.encode(updateData),
-    );
-
-    if (response.statusCode == 200) {
-      await _loadServiceRequests();
-      _showSuccess('Статус заявки обновлен на "$newStatus"');
-    } else {
-      print('Server error: ${response.statusCode}');
-      print('Response body: ${response.body}');
-      _showError('Ошибка обновления статуса: ${response.statusCode}');
-    }
-  } catch (e) {
-    print('Error updating status: $e');
-    _showError('Ошибка обновления статуса: $e');
-  }
-}
 
   void _showAddMechanicDialog() {
     showDialog(
@@ -887,7 +658,8 @@ Future<void> _updateRequestStatus(Request request, String newStatus) async {
         _clearMechanicForm();
         _showSuccess('Механик успешно создан');
       } else {
-        _showError('Ошибка создания механика: ${response.statusCode}');
+        final errorData = json.decode(response.body);
+        _showError('Ошибка создания механика: ${errorData['error'] ?? response.statusCode}');
       }
     } catch (e) {
       _showError('Ошибка создания механика: $e');
@@ -918,50 +690,26 @@ Future<void> _updateRequestStatus(Request request, String newStatus) async {
     }
   }
 
-  Widget _buildDetailRow(String label, String value) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 6),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          SizedBox(
-            width: 120,
-            child: Text(
-              label,
-              style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
-            ),
-          ),
-          const SizedBox(width: 8),
-          Expanded(
-            child: Text(
-              value,
-              style: const TextStyle(fontSize: 14),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Mechanic? _getRequestMechanic(Request request) {
-    if (request.mechanicId == null) return null;
-    try {
-      return mechanics.firstWhere((m) => m.id == request.mechanicId);
-    } catch (e) {
-      return null;
-    }
-  }
-
   Color _getStatusColor(String status) {
     switch (status) {
       case 'новая': return Colors.blue;
       case 'принята': return Colors.orange;
       case 'в работе': return Colors.purple;
-      case 'отклонена': return Colors.red;
+      case 'временно отклонена': return Colors.red;
+      case 'завершена': return Colors.green;
       default: return Colors.grey;
     }
   }
 
+  String _getRequestStatus(Request request) {
+     if (request.status == 'временно отклонена' || request.status == 'отклонена')
+     { return 'временно отклонена';}
+    if (request.closedAt != null) return 'закрыта';
+    if (request.mechanicId != null) return 'в работе';
+    return 'новая';
+  }
+
+  // ОБНОВЛЕННЫЙ МЕТОД ФИЛЬТРАЦИИ И СОРТИРОВКИ
   List<Request> _getFilteredAndSortedRequests() {
     List<Request> filtered = List.from(requests);
 
@@ -971,6 +719,16 @@ Future<void> _updateRequestStatus(Request request, String newStatus) async {
 
     if (_mechanicFilter != null) {
       filtered = filtered.where((request) => request.mechanicId?.toString() == _mechanicFilter).toList();
+    }
+
+    if (_transportFilter != null) {
+      filtered = filtered.where((request) {
+        final transport = transports.firstWhere(
+          (t) => t.id == request.transportId,
+          orElse: () => Transport(id: 0, type: '', serial: '', model: ''),
+        );
+        return transport.type == _transportFilter;
+      }).toList();
     }
 
     filtered.sort((a, b) {
@@ -984,21 +742,15 @@ Future<void> _updateRequestStatus(Request request, String newStatus) async {
     return filtered;
   }
 
-  // НОВЫЙ ДИЗАЙН КАРТОЧКИ ЗАЯВКИ
+  // ОБНОВЛЕННЫЙ МЕТОД ДЛЯ КАРТОЧКИ ЗАЯВКИ (как у заявителя)
   Widget _buildRequestCard(Request request) {
-    Transport transport;
-    try {
-      transport = request.transport != null
-          ? Transport.fromJson(request.transport!)
-          : transports.firstWhere(
-              (t) => t.id == request.transportId,
-              orElse: () => Transport(id: 0, type: 'Неизвестно', model: 'Неизвестно', serial: 'Неизвестно'),
-            );
-    } catch (e) {
-      transport = Transport(id: 0, type: 'Неизвестно', model: 'Неизвестно', serial: 'Неизвестно');
-    }
+    final transport = transports.firstWhere(
+      (t) => t.id == request.transportId,
+      orElse: () => Transport(id: 0, type: 'Неизвестно', serial: 'Неизвестно', model: 'Неизвестно'),
+    );
 
-    final statusColor = _getStatusColor(request.status);
+    final status = _getRequestStatus(request);
+    final statusColor = _getStatusColor(status);
 
     return Card(
       margin: const EdgeInsets.symmetric(vertical: 8, horizontal: 16),
@@ -1022,22 +774,7 @@ Future<void> _updateRequestStatus(Request request, String newStatus) async {
                   borderRadius: BorderRadius.circular(8),
                   border: Border.all(color: Colors.grey.shade300),
                 ),
-                child: transport.photo != null && transport.photo!.isNotEmpty
-                    ? ClipRRect(
-                        borderRadius: BorderRadius.circular(8),
-                        child: Image.memory(
-                          base64Decode(transport.photo!),
-                          fit: BoxFit.cover,
-                          errorBuilder: (context, error, stackTrace) {
-                            return const Center(
-                              child: Icon(Icons.error, color: Colors.red),
-                            );
-                          },
-                        ),
-                      )
-                    : const Center(
-                        child: Icon(Icons.directions_bus, size: 40, color: Colors.grey),
-                      ),
+                child: _buildTransportImage(transport.photo),
               ),
               const SizedBox(width: 16),
               Expanded(
@@ -1056,9 +793,9 @@ Future<void> _updateRequestStatus(Request request, String newStatus) async {
                       overflow: TextOverflow.ellipsis,
                     ),
                     const SizedBox(height: 8),
-                    // Описание проблемы
+                    // Описание проблемы (первая строка)
                     Text(
-                      request.problem,
+                      request.problem.split('\n').first,
                       style: const TextStyle(
                         fontSize: 14,
                         color: Colors.black87,
@@ -1068,21 +805,32 @@ Future<void> _updateRequestStatus(Request request, String newStatus) async {
                     ),
                     const SizedBox(height: 8),
                     // Статус заявки
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                      decoration: BoxDecoration(
-                        color: statusColor.withOpacity(0.1),
-                        borderRadius: BorderRadius.circular(16),
-                        border: Border.all(color: statusColor),
-                      ),
-                      child: Text(
-                        request.status.toUpperCase(),
-                        style: TextStyle(
-                          color: statusColor,
-                          fontSize: 12,
-                          fontWeight: FontWeight.bold,
+                    Row(
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                          decoration: BoxDecoration(
+                            color: statusColor.withOpacity(0.1),
+                            borderRadius: BorderRadius.circular(16),
+                            border: Border.all(color: statusColor),
+                          ),
+                          child: Text(
+                            status.toUpperCase(),
+                            style: TextStyle(
+                              color: statusColor,
+                              fontSize: 12,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
                         ),
-                      ),
+                        const Spacer(),
+                        if (status == 'закрыта')
+                          IconButton(
+                            icon: const Icon(Icons.receipt, color: Colors.green),
+                            onPressed: () => _generateInvoice(request),
+                            tooltip: 'Сгенерировать чек',
+                          ),
+                      ],
                     ),
                   ],
                 ),
@@ -1092,6 +840,103 @@ Future<void> _updateRequestStatus(Request request, String newStatus) async {
         ),
       ),
     );
+  }
+
+  // Метод для построения изображения транспорта
+  Widget _buildTransportImage(String? photoData) {
+    if (photoData == null || photoData.isEmpty) {
+      return const Center(
+        child: Icon(Icons.directions_bus, size: 40, color: Colors.grey),
+      );
+    }
+
+    try {
+      List<String> photoList = [];
+      
+      // Пытаемся разобрать как JSON массив
+      if (photoData.startsWith('[')) {
+        try {
+          final decoded = json.decode(photoData) as List;
+          photoList = decoded.cast<String>();
+        } catch (e) {
+          print('Ошибка декодирования JSON: $e');
+          photoList = [photoData];
+        }
+      } else {
+        photoList = [photoData];
+      }
+
+      if (photoList.isEmpty) {
+        return const Center(
+          child: Icon(Icons.directions_bus, size: 40, color: Colors.grey),
+        );
+      }
+
+      final firstPhoto = photoList.first;
+      return ClipRRect(
+        borderRadius: BorderRadius.circular(8),
+        child: Image.memory(
+          base64Decode(firstPhoto),
+          fit: BoxFit.cover,
+          errorBuilder: (context, error, stackTrace) {
+            return const Center(
+              child: Icon(Icons.error, color: Colors.red),
+            );
+          },
+        ),
+      );
+    } catch (e) {
+      print('Ошибка загрузки изображения транспорта: $e');
+      return const Center(
+        child: Icon(Icons.directions_bus, size: 40, color: Colors.grey),
+      );
+    }
+  }
+
+  Future<void> _generateInvoice(Request request) async {
+    try {
+      print('Генерация чека для заявки ${request.id}');
+      
+      if (mounted) {
+        showDialog(
+          context: context,
+          builder: (context) => AlertDialog(
+            title: const Text('Генерация чека'),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Text('Функция генерации PDF чеков находится в разработке.'),
+                const SizedBox(height: 16),
+                Text('Номер заявки: #${request.id}'),
+                const SizedBox(height: 8),
+                Text('Транспорт: ${_getTransportById(request.transportId)?.model ?? "Неизвестно"}'),
+              ],
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(context),
+                child: const Text('OK'),
+            ),
+          ],
+        ),
+      );
+    }
+      
+    } catch (e) {
+      print('Ошибка при генерации чека: $e');
+      _showError('Ошибка при генерации чека: $e');
+    }
+  }
+
+  Transport? _getTransportById(int transportId) {
+    try {
+      return transports.firstWhere(
+        (t) => t.id == transportId,
+        orElse: () => Transport(id: 0, type: 'Неизвестно', serial: 'Неизвестно', model: 'Неизвестно'),
+      );
+    } catch (e) {
+      return null;
+    }
   }
 
   void _showSortFilterDialog() {
@@ -1106,7 +951,10 @@ Future<void> _updateRequestStatus(Request request, String newStatus) async {
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    const Text('Сортировка по дате:', style: TextStyle(fontWeight: FontWeight.bold)),
+                    const Text(
+                      'Сортировка по дате:',
+                      style: TextStyle(fontWeight: FontWeight.bold),
+                    ),
                     RadioListTile<String>(
                       title: const Text('Сначала новые'),
                       value: 'newest',
@@ -1134,37 +982,95 @@ Future<void> _updateRequestStatus(Request request, String newStatus) async {
                     const Divider(),
                     const SizedBox(height: 8),
                     
-                    const Text('Фильтр по статусу:', style: TextStyle(fontWeight: FontWeight.bold)),
+                    const Text(
+                      'Фильтр по статусу:',
+                      style: TextStyle(fontWeight: FontWeight.bold),
+                    ),
                     DropdownButtonFormField<String>(
                       value: _statusFilter,
                       items: [
-                        const DropdownMenuItem(value: null, child: Text('Все статусы')),
-                        ..._statusList.map((status) => DropdownMenuItem(value: status, child: Text(status))),
+                        const DropdownMenuItem(
+                          value: null,
+                          child: Text('Все статусы'),
+                        ),
+                        ..._statusList.map((String status) {
+                          return DropdownMenuItem(
+                            value: status,
+                            child: Text(status),
+                          );
+                        }),
                       ],
                       onChanged: (String? newValue) {
-                        setState(() => _statusFilter = newValue);
+                        setState(() {
+                          _statusFilter = newValue;
+                        });
                         Navigator.of(context).pop();
                       },
-                      decoration: const InputDecoration(border: OutlineInputBorder()),
+                      decoration: const InputDecoration(
+                        border: OutlineInputBorder(),
+                      ),
                     ),
                     
                     const SizedBox(height: 12),
                     
-                    const Text('Фильтр по механику:', style: TextStyle(fontWeight: FontWeight.bold)),
+                    const Text(
+                      'Фильтр по механику:',
+                      style: TextStyle(fontWeight: FontWeight.bold),
+                    ),
                     DropdownButtonFormField<String>(
                       value: _mechanicFilter,
                       items: [
-                        const DropdownMenuItem(value: null, child: Text('Все механики')),
-                        ...mechanics.map((mechanic) => DropdownMenuItem(
-                          value: mechanic.id.toString(),
-                          child: Text(mechanic.name),
-                        )),
+                        const DropdownMenuItem(
+                          value: null,
+                          child: Text('Все механики'),
+                        ),
+                        ...mechanics.map((mechanic) {
+                          return DropdownMenuItem(
+                            value: mechanic.id.toString(),
+                            child: Text(mechanic.name),
+                          );
+                        }),
                       ],
                       onChanged: (String? newValue) {
-                        setState(() => _mechanicFilter = newValue);
+                        setState(() {
+                          _mechanicFilter = newValue;
+                        });
                         Navigator.of(context).pop();
                       },
-                      decoration: const InputDecoration(border: OutlineInputBorder()),
+                      decoration: const InputDecoration(
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                    
+                    const SizedBox(height: 12),
+                    
+                    const Text(
+                      'Фильтр по типу транспорта:',
+                      style: TextStyle(fontWeight: FontWeight.bold),
+                    ),
+                    DropdownButtonFormField<String>(
+                      value: _transportFilter,
+                      items: [
+                        const DropdownMenuItem(
+                          value: null,
+                          child: Text('Все типы'),
+                        ),
+                        ..._transportTypes.map((String type) {
+                          return DropdownMenuItem(
+                            value: type,
+                            child: Text(type),
+                          );
+                        }),
+                      ],
+                      onChanged: (String? newValue) {
+                        setState(() {
+                          _transportFilter = newValue;
+                        });
+                        Navigator.of(context).pop();
+                      },
+                      decoration: const InputDecoration(
+                        border: OutlineInputBorder(),
+                      ),
                     ),
                   ],
                 ),
@@ -1176,6 +1082,7 @@ Future<void> _updateRequestStatus(Request request, String newStatus) async {
                       _sortOrder = 'newest';
                       _statusFilter = null;
                       _mechanicFilter = null;
+                      _transportFilter = null;
                     });
                     Navigator.of(context).pop();
                   },
@@ -1254,10 +1161,18 @@ Future<void> _updateRequestStatus(Request request, String newStatus) async {
   }
 
   Future<void> _logout() async {
+    setState(() => _isAccountPanelOpen = false);
+    await Future.delayed(const Duration(milliseconds: 300));
+    
     final prefs = await SharedPreferences.getInstance();
     await prefs.clear();
+    
     if (mounted) {
-      Navigator.pushNamedAndRemoveUntil(context, '/login', (route) => false);
+      Navigator.pushNamedAndRemoveUntil(
+        context, 
+        '/login', 
+        (route) => false
+      );
     }
   }
 
@@ -1279,170 +1194,156 @@ Future<void> _updateRequestStatus(Request request, String newStatus) async {
         ),
         child: Column(
           children: [
-            // Шапка профиля
+            // Кастомный заголовок для панели профиля
             Container(
-              height: 200,
-              decoration: BoxDecoration(
-                color: Colors.blue[700],
+              height: 80,
+              padding: const EdgeInsets.fromLTRB(16, 40, 16, 16),
+              decoration: const BoxDecoration(
+                color: Colors.blue,
               ),
-              child: Stack(
+              child: Row(
                 children: [
-                  Center(
-                    child: Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        GestureDetector(
-                          onTap: _pickImage,
-                          child: Stack(
-                            children: [
-                              _buildAvatar(userPhoto, 50),
-                              Positioned(
-                                bottom: 0,
-                                right: 0,
-                                child: Container(
-                                  width: 36,
-                                  height: 36,
-                                  decoration: BoxDecoration(
-                                    color: Colors.blue,
-                                    shape: BoxShape.circle,
-                                    border: Border.all(color: Colors.white, width: 2),
-                                  ),
-                                  child: const Icon(Icons.camera_alt, size: 16, color: Colors.white),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                        const SizedBox(height: 16),
-                        Text(
-                          userName ?? 'Менеджер',
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontSize: 20,
-                            fontWeight: FontWeight.bold,
-                          ),
-                        ),
-                        Text(
-                          userEmail ?? 'Email не указан',
-                          style: const TextStyle(
-                            color: Colors.white70,
-                            fontSize: 14,
-                          ),
-                        ),
-                      ],
+                  IconButton(
+                    icon: const Icon(Icons.close, color: Colors.white),
+                    onPressed: () => setState(() => _isAccountPanelOpen = false),
+                  ),
+                  const SizedBox(width: 16),
+                  const Text(
+                    'Профиль',
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontSize: 20,
+                      fontWeight: FontWeight.bold,
                     ),
                   ),
-                  // Кнопка закрытия в левом углу
-                  Positioned(
-                    top: 16,
-                    left: 16,
-                    child: IconButton(
-                      icon: const Icon(Icons.close, color: Colors.white),
-                      onPressed: () => setState(() => _isAccountPanelOpen = false),
-                    ),
-                  ),
-                  // Кнопка выхода в правом углу
-                  Positioned(
-                    top: 16,
-                    right: 16,
-                    child: IconButton(
-                      icon: const Icon(Icons.logout, color: Colors.white),
-                      onPressed: _logout,
-                      tooltip: 'Выйти из аккаунта',
-                    ),
+                  const Spacer(),
+                  IconButton(
+                    icon: const Icon(Icons.logout, color: Colors.white),
+                    onPressed: _logout,
+                    tooltip: 'Выйти',
                   ),
                 ],
               ),
             ),
-            // Контент профиля
             Expanded(
               child: SingleChildScrollView(
-                padding: const EdgeInsets.all(20.0),
+                padding: const EdgeInsets.all(16.0),
                 child: Column(
                   children: [
-                    // Информация о сервисе
-                    Container(
-                      padding: const EdgeInsets.all(12),
-                      decoration: BoxDecoration(
-                        color: Colors.blue[50],
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                      child: Row(
+                    GestureDetector(
+                      onTap: _pickImage,
+                      child: Stack(
                         children: [
-                          Icon(Icons.business, color: Colors.blue[700]),
-                          const SizedBox(width: 12),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  'Адрес сервиса',
-                                  style: TextStyle(
-                                    fontSize: 16,
-                                    fontWeight: FontWeight.bold,
-                                    color: Colors.blue[700],
-                                  ),
-                                ),
-                                Text(
-                                  serviceAddress ?? 'Адрес не указан',
-                                  style: const TextStyle(fontSize: 14),
-                                ),
-                              ],
+                          _buildAvatar(userPhoto, 50),
+                          Positioned(
+                            bottom: 0,
+                            right: 0,
+                            child: Container(
+                              padding: const EdgeInsets.all(4),
+                              decoration: const BoxDecoration(
+                                color: Colors.blue,
+                                shape: BoxShape.circle,
+                              ),
+                              child: const Icon(Icons.camera_alt, size: 16, color: Colors.white),
                             ),
                           ),
                         ],
                       ),
                     ),
-                    const SizedBox(height: 30),
-                    // Форма редактирования
+                    const SizedBox(height: 20),
+                    Text(
+                      'Нажмите на фото для изменения',
+                      style: TextStyle(
+                        color: Colors.grey[600],
+                        fontSize: 12,
+                      ),
+                    ),
+                    const SizedBox(height: 20),
+                    // Информация о сервисе
+                    if (serviceAddress != null)
+                      Container(
+                        padding: const EdgeInsets.all(12),
+                        margin: const EdgeInsets.only(bottom: 20),
+                        decoration: BoxDecoration(
+                          color: Colors.blue[50],
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        child: Row(
+                          children: [
+                            Icon(Icons.business, color: Colors.blue[700]),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    'Адрес сервиса',
+                                    style: TextStyle(
+                                      fontSize: 16,
+                                      fontWeight: FontWeight.bold,
+                                      color: Colors.blue[700],
+                                    ),
+                                  ),
+                                  Text(
+                                    serviceAddress!,
+                                    style: const TextStyle(fontSize: 14),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    
+                    // КНОПКА ДЛЯ ПЕРЕХОДА К СТАТИСТИКЕ (теперь открывает на весь экран)
+                    Container(
+                      width: double.infinity,
+                      margin: const EdgeInsets.only(bottom: 20),
+                      child: ElevatedButton.icon(
+                        onPressed: _openStatisticsScreen, // Исправлено
+                        icon: const Icon(Icons.bar_chart),
+                        label: const Text('Статистика поломок'),
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: Colors.blue[100],
+                          foregroundColor: Colors.blue[700],
+                          padding: const EdgeInsets.symmetric(vertical: 16),
+                        ),
+                      ),
+                    ),
+                    
                     TextField(
-                      controller: _nameController, 
+                      controller: _nameController,
                       decoration: const InputDecoration(
                         labelText: 'Имя',
-                        prefixIcon: Icon(Icons.person),
                         border: OutlineInputBorder(),
-                      )
+                      ),
                     ),
                     const SizedBox(height: 16),
                     TextField(
-                      controller: _emailController, 
+                      controller: _emailController,
                       decoration: const InputDecoration(
                         labelText: 'Email',
-                        prefixIcon: Icon(Icons.email),
                         border: OutlineInputBorder(),
-                      )
+                      ),
+                      keyboardType: TextInputType.emailAddress,
                     ),
                     const SizedBox(height: 16),
                     TextField(
-                      controller: _passwordController, 
+                      controller: _passwordController,
                       decoration: const InputDecoration(
                         labelText: 'Новый пароль (оставьте пустым, если не хотите менять)',
-                        prefixIcon: Icon(Icons.lock),
                         border: OutlineInputBorder(),
-                      ), 
-                      obscureText: true
+                      ),
+                      obscureText: true,
                     ),
                     const SizedBox(height: 30),
-                    // Кнопка сохранить изменения (белая без иконки)
                     SizedBox(
-                      width: double.infinity, 
-                      height: 50, 
+                      width: double.infinity,
+                      height: 50,
                       child: ElevatedButton(
-                        onPressed: _updateProfile, 
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: Colors.white,
-                          foregroundColor: Colors.blue[700],
-                          side: BorderSide(color: Colors.blue[700]!),
-                          elevation: 2,
-                        ),
-                        child: const Text(
-                          'Сохранить изменения',
-                          style: TextStyle(
-                            fontSize: 16,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      )
+                        onPressed: _updateProfile,
+                        child: const Text('Сохранить изменения'),
+                      ),
                     ),
                   ],
                 ),
@@ -1460,92 +1361,158 @@ Future<void> _updateRequestStatus(Request request, String newStatus) async {
 
     return Stack(
       children: [
-        // Основной контент
         Scaffold(
-          appBar: AppBar(
-            title: const Text('Панель менеджера'),
-            actions: [
-              IconButton(
-                icon: const Icon(Icons.refresh),
-                onPressed: () {
-                  setState(() => _isLoading = true);
-                  _loadAllData().then((_) => setState(() => _isLoading = false));
-                },
-                tooltip: 'Обновить',
-              ),
-              IconButton(
-                icon: const Icon(Icons.filter_list),
-                onPressed: _showSortFilterDialog,
-                tooltip: 'Сортировка и фильтры',
-              ),
-              IconButton(
-                icon: const Icon(Icons.account_circle),
-                onPressed: () => setState(() => _isAccountPanelOpen = true),
-                tooltip: 'Профиль',
-              ),
-            ],
-            bottom: TabBar(
-              controller: _tabController,
-              tabs: const [
-                Tab(icon: Icon(Icons.list_alt), text: 'Заявки'),
-                Tab(icon: Icon(Icons.engineering), text: 'Механики'),
-              ],
-            ),
-          ),
-          body: TabBarView(
-            controller: _tabController,
+          appBar: null,
+          body: Column(
             children: [
-              _isLoading
-                  ? const Center(child: CircularProgressIndicator())
-                  : filteredRequests.isEmpty
-                      ? const Center(child: Text('Заявок нет'))
-                      : ListView.builder(
-                          itemCount: filteredRequests.length,
-                          itemBuilder: (context, index) {
-                            final request = filteredRequests[index];
-                            return _buildRequestCard(request);
-                          },
-                        ),
-              // Вкладка механиков
-              _isLoading
-                  ? const Center(child: CircularProgressIndicator())
-                  : Column(
-                      children: [
-                        Padding(
-                          padding: const EdgeInsets.all(16.0),
-                          child: ElevatedButton.icon(
-                            onPressed: _showAddMechanicDialog,
-                            icon: const Icon(Icons.person_add),
-                            label: const Text('Добавить механика'),
-                          ),
-                        ),
-                        Expanded(
-                          child: mechanics.isEmpty
-                              ? const Center(child: Text('Механиков нет'))
-                              : ListView.builder(
-                                  itemCount: mechanics.length,
-                                  itemBuilder: (context, index) {
-                                    final mechanic = mechanics[index];
-                                    return Card(
-                                      margin: const EdgeInsets.symmetric(
-                                          vertical: 4, horizontal: 8),
-                                      child: ListTile(
-                                        leading: _buildAvatar(mechanic.photo, 20),
-                                        title: Text(mechanic.name),
-                                        subtitle: Text(mechanic.email),
-                                        trailing: IconButton(
-                                          icon: const Icon(Icons.delete,
-                                              color: Colors.red),
-                                          onPressed: () =>
-                                              _deleteMechanic(mechanic),
-                                        ),
-                                      ),
-                                    );
-                                  },
-                                ),
-                        ),
-                      ],
+              // Кастомный заголовок вместо AppBar
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.fromLTRB(16, 40, 16, 16),
+                decoration: BoxDecoration(
+                  color: Colors.blue,
+                  boxShadow: [
+                    BoxShadow(
+                      color: Colors.black.withOpacity(0.1),
+                      blurRadius: 4,
+                      offset: const Offset(0, 2),
                     ),
+                  ],
+                ),
+                child: Row(
+                  children: [
+                    const Expanded(
+                      child: Text(
+                        'Заявки сервиса',
+                        style: TextStyle(
+                          fontSize: 24,
+                          fontWeight: FontWeight.bold,
+                          color: Colors.white,
+                        ),
+                      ),
+                    ),
+                    IconButton(
+                      icon: const Icon(Icons.refresh, color: Colors.white),
+                      onPressed: () {
+                        setState(() {
+                          _isLoading = true;
+                        });
+                        _loadAllData().then((_) => setState(() => _isLoading = false));
+                      },
+                      tooltip: 'Обновить',
+                    ),
+                    IconButton(
+                      icon: const Icon(Icons.filter_list, color: Colors.white),
+                      onPressed: _showSortFilterDialog,
+                      tooltip: 'Сортировка и фильтры',
+                    ),
+                    IconButton(
+                      icon: const Icon(Icons.account_circle, color: Colors.white),
+                      onPressed: () => setState(() => _isAccountPanelOpen = true),
+                      tooltip: 'Профиль',
+                    ),
+                  ],
+                ),
+              ),
+              // Вкладки
+              Container(
+                color: Colors.blue[50],
+                child: TabBar(
+                  controller: _tabController,
+                  labelColor: Colors.blue,
+                  unselectedLabelColor: Colors.grey,
+                  indicatorColor: Colors.blue,
+                  tabs: const [
+                    Tab(icon: Icon(Icons.list_alt), text: 'Заявки'),
+                    Tab(icon: Icon(Icons.engineering), text: 'Механики'),
+                  ],
+                ),
+              ),
+              Expanded(
+                child: TabBarView(
+                  controller: _tabController,
+                  children: [
+                    // Вкладка заявок
+                    _isLoading
+                        ? const Center(
+                            child: Column(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                CircularProgressIndicator(),
+                                SizedBox(height: 16),
+                                Text('Загрузка заявок...'),
+                              ],
+                            ),
+                          )
+                        : filteredRequests.isEmpty
+                            ? Center(
+                                child: Column(
+                                  mainAxisAlignment: MainAxisAlignment.center,
+                                  children: [
+                                    const Icon(Icons.list_alt, size: 80, color: Colors.grey),
+                                    const SizedBox(height: 16),
+                                    const Text(
+                                      'Заявок нет',
+                                      style: TextStyle(fontSize: 18, color: Colors.grey),
+                                    ),
+                                    const SizedBox(height: 8),
+                                    const Text(
+                                      'Нет доступных заявок для вашего сервиса',
+                                      style: TextStyle(color: Colors.grey),
+                                    ),
+                                  ],
+                                ),
+                              )
+                            : ListView.builder(
+                                itemCount: filteredRequests.length,
+                                itemBuilder: (context, index) {
+                                  final request = filteredRequests[index];
+                                  return _buildRequestCard(request);
+                                },
+                              ),
+                    // Вкладка механиков
+                    _isLoading
+                        ? const Center(child: CircularProgressIndicator())
+                        : Column(
+                            children: [
+                              Padding(
+                                padding: const EdgeInsets.all(16.0),
+                                child: ElevatedButton.icon(
+                                  onPressed: _showAddMechanicDialog,
+                                  icon: const Icon(Icons.person_add),
+                                  label: const Text('Добавить механика'),
+                                ),
+                              ),
+                              Expanded(
+                                child: mechanics.isEmpty
+                                    ? const Center(child: Text('Механиков нет'))
+                                    : ListView.builder(
+                                        itemCount: mechanics.length,
+                                        itemBuilder: (context, index) {
+                                          final mechanic = mechanics[index];
+                                          return Card(
+                                            margin: const EdgeInsets.symmetric(
+                                                vertical: 4, horizontal: 8),
+                                            child: ListTile(
+                                              leading: _buildAvatar(mechanic.photo, 20),
+                                              title: Text(mechanic.name),
+                                              subtitle: Text(mechanic.email),
+                                              trailing: IconButton(
+                                                icon: const Icon(Icons.delete,
+                                                    color: Colors.red),
+                                                onPressed: () =>
+                                                    _deleteMechanic(mechanic),
+                                              ),
+                                            ),
+                                          );
+                                        },
+                                      ),
+                              ),
+                            ],
+                          ),
+                  ],
+                ),
+              ),
             ],
           ),
         ),
@@ -1569,6 +1536,771 @@ Future<void> _updateRequestStatus(Request request, String newStatus) async {
   }
 }
 
+// Класс для экрана статистики на весь экран
+class StatisticsScreen extends StatefulWidget {
+  final List<Request> requests;
+
+  const StatisticsScreen({
+    super.key,
+    required this.requests,
+  });
+
+  @override
+  State<StatisticsScreen> createState() => _StatisticsScreenState();
+}
+
+class _StatisticsScreenState extends State<StatisticsScreen> {
+  late Map<String, int> _monthlyRequests;
+  bool _isLoading = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _calculateMonthlyStatistics();
+  }
+
+  // Метод для вычисления статистики локально из загруженных данных
+  void _calculateMonthlyStatistics() {
+    final now = DateTime.now();
+    final monthlyRequests = <String, int>{};
+    
+    // Инициализируем последние 6 месяцев
+    for (int i = 5; i >= 0; i--) {
+      final month = DateTime(now.year, now.month - i);
+      final monthKey = '${_getMonthName(month.month)} ${month.year}';
+      monthlyRequests[monthKey] = 0;
+    }
+    
+    // Подсчитываем заявки по месяцам
+    for (final request in widget.requests) {
+      final monthKey = '${_getMonthName(request.submittedAt.month)} ${request.submittedAt.year}';
+      if (monthlyRequests.containsKey(monthKey)) {
+        monthlyRequests[monthKey] = monthlyRequests[monthKey]! + 1;
+      }
+    }
+    
+    setState(() {
+      _monthlyRequests = monthlyRequests;
+      _isLoading = false;
+    });
+  }
+
+  // Метод для получения названия месяца по номеру
+  String _getMonthName(int month) {
+    switch (month) {
+      case 1: return 'Январь';
+      case 2: return 'Февраль';
+      case 3: return 'Март';
+      case 4: return 'Апрель';
+      case 5: return 'Май';
+      case 6: return 'Июнь';
+      case 7: return 'Июль';
+      case 8: return 'Август';
+      case 9: return 'Сентябрь';
+      case 10: return 'Октябрь';
+      case 11: return 'Ноябрь';
+      case 12: return 'Декабрь';
+      default: return 'Месяц $month';
+    }
+  }
+
+  // Метод для определения цвета в зависимости от количества заявок
+  Color _getCountColor(int count) {
+    if (count == 0) return Colors.grey;
+    if (count <= 5) return Colors.green;
+    if (count <= 15) return Colors.orange;
+    return Colors.red;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        leading: IconButton(
+          icon: const Icon(Icons.arrow_back),
+          onPressed: () => Navigator.of(context).pop(),
+        ),
+        title: const Text('Статистика поломок'),
+        actions: [
+          IconButton(
+            icon: const Icon(Icons.refresh),
+            onPressed: () {
+              setState(() {
+                _isLoading = true;
+              });
+              _calculateMonthlyStatistics();
+            },
+            tooltip: 'Обновить статистику',
+          ),
+        ],
+      ),
+      body: _isLoading
+          ? const Center(
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  CircularProgressIndicator(),
+                  SizedBox(height: 16),
+                  Text('Загрузка статистики...'),
+                ],
+              ),
+            )
+          : SingleChildScrollView(
+              padding: const EdgeInsets.all(16.0),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  // Заголовок статистики
+                  Container(
+                    padding: const EdgeInsets.all(16),
+                    margin: const EdgeInsets.only(bottom: 20),
+                    decoration: BoxDecoration(
+                      color: Colors.blue[50],
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Row(
+                      children: [
+                        Icon(Icons.bar_chart, color: Colors.blue[700]),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'Количество поданных заявок за месяц',
+                                style: TextStyle(
+                                  fontSize: 16,
+                                  fontWeight: FontWeight.bold,
+                                  color: Colors.blue[700],
+                                ),
+                              ),
+                              Text(
+                                'Последние 6 месяцев',
+                                style: TextStyle(
+                                  fontSize: 14,
+                                  color: Colors.blue[600],
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  
+                  // Список месяцев со статистикой
+                  if (_monthlyRequests.isNotEmpty)
+                    Column(
+                      children: _monthlyRequests.entries.map((entry) {
+                        final month = entry.key;
+                        final count = entry.value;
+                        return Container(
+                          margin: const EdgeInsets.only(bottom: 12),
+                          padding: const EdgeInsets.all(16),
+                          decoration: BoxDecoration(
+                            color: Colors.grey[50],
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(color: Colors.grey[300]!),
+                          ),
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      month,
+                                      style: const TextStyle(
+                                        fontSize: 16,
+                                        fontWeight: FontWeight.w500,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 4),
+                                    Text(
+                                      '$count заявок',
+                                      style: TextStyle(
+                                        fontSize: 14,
+                                        color: Colors.grey[600],
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              // Индикатор
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                                decoration: BoxDecoration(
+                                  color: _getCountColor(count),
+                                  borderRadius: BorderRadius.circular(16),
+                                ),
+                                child: Text(
+                                  count.toString(),
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontWeight: FontWeight.bold,
+                                    fontSize: 16,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        );
+                      }).toList(),
+                    )
+                  else
+                    const Center(
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Icon(Icons.bar_chart, size: 80, color: Colors.grey),
+                          SizedBox(height: 16),
+                          Text(
+                            'Нет данных за последние месяцы',
+                            style: TextStyle(fontSize: 16, color: Colors.grey),
+                          ),
+                        ],
+                      ),
+                    ),
+                  
+                  const SizedBox(height: 30),
+                  
+                  // Итоговая статистика
+                  Container(
+                    padding: const EdgeInsets.all(16),
+                    decoration: BoxDecoration(
+                      color: Colors.blue[100],
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Row(
+                      children: [
+                        Icon(Icons.summarize, color: Colors.blue[700]),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'Общая статистика',
+                                style: TextStyle(
+                                  fontSize: 16,
+                                  fontWeight: FontWeight.bold,
+                                  color: Colors.blue[700],
+                                ),
+                              ),
+                              const SizedBox(height: 8),
+                              Text(
+                                'Всего заявок: ${widget.requests.length}',
+                                style: const TextStyle(fontSize: 14),
+                              ),
+                              Text(
+                                'Период: ${_monthlyRequests.keys.isNotEmpty ? '${_monthlyRequests.keys.first} - ${_monthlyRequests.keys.last}' : 'Нет данных'}',
+                                style: const TextStyle(fontSize: 14),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  
+                  const SizedBox(height: 30),
+                  
+                  // Диаграмма (простая гистограмма)
+                  const Text(
+                    'Гистограмма заявок',
+                    style: TextStyle(
+                      fontSize: 18,
+                      fontWeight: FontWeight.bold,
+                      color: Colors.blue,
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  Container(
+                    height: 200,
+                    padding: const EdgeInsets.all(16),
+                    decoration: BoxDecoration(
+                      color: Colors.white,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: Colors.grey[300]!),
+                    ),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.end,
+                      mainAxisAlignment: MainAxisAlignment.spaceAround,
+                      children: _monthlyRequests.entries.map((entry) {
+                        final month = entry.key.split(' ')[0]; // Берем только название месяца
+                        final count = entry.value;
+                        final maxCount = _monthlyRequests.values.reduce((a, b) => a > b ? a : b);
+                        // ИСПРАВЛЕНО: явное преобразование в double
+                        final height = maxCount > 0 ? (count / maxCount) * 150.0 : 10.0;
+                        
+                        return Column(
+                          mainAxisAlignment: MainAxisAlignment.end,
+                          children: [
+                            Text(
+                              count.toString(),
+                              style: const TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                            const SizedBox(height: 4),
+                            Container(
+                              width: 40,
+                              height: height,
+                              decoration: BoxDecoration(
+                                color: _getCountColor(count),
+                                borderRadius: const BorderRadius.only(
+                                  topLeft: Radius.circular(4),
+                                  topRight: Radius.circular(4),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(height: 8),
+                            SizedBox(
+                              width: 60,
+                              child: Text(
+                                month,
+                                textAlign: TextAlign.center,
+                                style: const TextStyle(
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                                maxLines: 2,
+                              ),
+                            ),
+                          ],
+                        );
+                      }).toList(),
+                    ),
+                  ),
+                  
+                  const SizedBox(height: 30),
+                ],
+              ),
+            ),
+    );
+  }
+}
+
+// Класс для экрана деталей заявки - вынесен на уровень файла
+class RequestDetailsScreen extends StatelessWidget {
+  final Request request;
+  final List<Transport> transports;
+  final List<Service> services;
+  final List<Mechanic> mechanics;
+  final VoidCallback onAssignMechanic;
+
+  const RequestDetailsScreen({
+    super.key,
+    required this.request,
+    required this.transports,
+    required this.services,
+    required this.mechanics,
+    required this.onAssignMechanic,
+  });
+
+  String _getRequestStatus(Request request) {
+    if (request.closedAt != null) return 'закрыта';
+    if (request.mechanicId != null) return 'в работе';
+    
+    return 'новая';
+  }
+
+  Color _getStatusColor(Request request) {
+    final status = _getRequestStatus(request);
+    switch (status) {
+      case 'новая':
+        return Colors.blue;
+      case 'в работе':
+        return Colors.orange;
+      case 'закрыта':
+        return Colors.green;
+      case 'отклонена': // ДОБАВЛЕНО
+        return Colors.red;
+      default:
+        return Colors.grey;
+    }
+  }
+
+  Widget _buildDetailRow(String label, String value) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 8),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SizedBox(
+            width: 140,
+            child: Text(
+              label,
+              style: const TextStyle(fontWeight: FontWeight.w600),
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Text(
+              value,
+              style: const TextStyle(fontSize: 16),
+            ),
+          ),
+        ],
+      )
+    );
+  }
+
+  // Метод для получения списка фотографий из данных транспорта
+  List<String> _getTransportPhotos(String? photoData) {
+    if (photoData == null || photoData.isEmpty) {
+      return [];
+    }
+
+    try {
+      List<String> photoList = [];
+      
+      // Пытаемся разобрать как JSON массив
+      if (photoData.startsWith('[')) {
+        try {
+          final decoded = json.decode(photoData) as List;
+          photoList = decoded.cast<String>();
+        } catch (e) {
+          print('Ошибка декодирования JSON фото: $e');
+          photoList = [photoData];
+        }
+      } else {
+        photoList = [photoData];
+      }
+
+      return photoList;
+    } catch (e) {
+      print('Ошибка получения фотографий транспорта: $e');
+      return [];
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final transport = transports.firstWhere(
+      (t) => t.id == request.transportId,
+      orElse: () => Transport(id: 0, type: 'Неизвестно', serial: 'Неизвестно', model: 'Неизвестно'),
+    );
+
+    final service = request.serviceId != null 
+        ? services.firstWhere(
+            (s) => s.id == request.serviceId,
+            orElse: () => Service(id: 0, address: 'Не указан', workTime: ''),
+          )
+        : Service(id: 0, address: 'Не назначен', workTime: '');
+
+    final mechanic = request.mechanicId != null
+        ? mechanics.firstWhere(
+            (m) => m.id == request.mechanicId,
+            orElse: () => Mechanic(id: 0, name: 'Неизвестно', email: 'Неизвестно', serviceId: 0),
+          )
+        : null;
+
+    final status = _getRequestStatus(request);
+    final statusColor = _getStatusColor(request);
+    
+    // Получаем все фотографии транспорта
+    final transportPhotos = _getTransportPhotos(transport.photo);
+
+    return Scaffold(
+      appBar: AppBar(
+        leading: IconButton(
+          icon: const Icon(Icons.arrow_back),
+          onPressed: () => Navigator.of(context).pop(),
+        ),
+        title: Text('Детали заявки #${request.id}'),
+      ),
+      body: SingleChildScrollView(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            // Статус заявки
+            Container(
+              padding: const EdgeInsets.all(16),
+              decoration: BoxDecoration(
+                color: statusColor.withOpacity(0.1),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: statusColor),
+              ),
+              child: Row(
+                children: [
+                  Icon(
+                    status == 'закрыта' 
+                      ? Icons.check_circle
+                      : status == 'в работе'
+                        ? Icons.build
+                        : status == 'отклонена'
+                        ? Icons.warning
+                        : Icons.new_releases,
+                    color: statusColor,
+                    size: 24,
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Text(
+                      'Статус: $status',
+                      style: TextStyle(
+                        fontSize: 18,
+                        fontWeight: FontWeight.bold,
+                        color: statusColor,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 20),
+            
+            // Основная информация
+            const Text(
+              'Основная информация',
+              style: TextStyle(
+                fontSize: 20,
+                fontWeight: FontWeight.bold,
+                color: Colors.blue,
+              ),
+            ),
+            const SizedBox(height: 12),
+            _buildDetailRow('Номер заявки:', '#${request.id}'),
+            _buildDetailRow('Дата создания:', 
+              '${request.submittedAt.day}.${request.submittedAt.month}.${request.submittedAt.year} ${request.submittedAt.hour}:${request.submittedAt.minute.toString().padLeft(2, '0')}'),
+            if (request.closedAt != null)
+              _buildDetailRow('Дата закрытия:', 
+                '${request.closedAt!.day}.${request.closedAt!.month}.${request.closedAt!.year}'),
+            _buildDetailRow('Сервисный центр:', service.address),
+            if (service.workTime.isNotEmpty)
+              _buildDetailRow('Время работы:', service.workTime),
+            
+            const SizedBox(height: 24),
+            
+            // Перечень проблем - нумерованный список
+            const Text(
+              'Перечень проблем',
+              style: TextStyle(
+                fontSize: 20,
+                fontWeight: FontWeight.bold,
+                color: Colors.blue,
+              ),
+            ),
+            const SizedBox(height: 12),
+            Container(
+              padding: const EdgeInsets.all(16),
+              decoration: BoxDecoration(
+                color: Colors.grey[50],
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: Colors.grey[300]!),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  ...request.problem.split('\n').where((line) => line.trim().isNotEmpty).toList().asMap().entries.map(
+                    (entry) => Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 4),
+                      child: Text('${entry.key + 1}.${entry.value.trim()}'),
+                    ),
+                  ).toList(),
+                ],
+              ),
+            ),
+            
+            const SizedBox(height: 24),
+            
+            // Причина отклонения (если заявка отклонена) - ДОБАВЛЕНО
+            if (request.rejectionReason != null && request.rejectionReason!.isNotEmpty)
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(16),
+                    decoration: BoxDecoration(
+                      color: Colors.red[50],
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: Colors.red),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Row(
+                          children: [
+                            Icon(Icons.warning, color: Colors.red),
+                            SizedBox(width: 8),
+                            Text(
+                              'Заявка временно отклонена',
+                              style: TextStyle(
+                                fontSize: 18,
+                                fontWeight: FontWeight.bold,
+                                color: Colors.red,
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 12),
+                        const Text(
+                          'Причина отклонения:',
+                          style: TextStyle(
+                            fontWeight: FontWeight.bold,
+                            fontSize: 16,
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        Text(
+                          request.rejectionReason!,
+                          style: const TextStyle(fontSize: 16),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 24),
+                ],
+              ),
+            
+            // Данные транспорта
+            const Text(
+              'Данные транспорта',
+              style: TextStyle(
+                fontSize: 20,
+                fontWeight: FontWeight.bold,
+                color: Colors.blue,
+              ),
+            ),
+            const SizedBox(height: 12),
+            _buildDetailRow('Тип транспорта:', transport.type),
+            _buildDetailRow('Модель:', transport.model),
+            _buildDetailRow('Серийный номер:', transport.serial),
+            
+            // Фотографии транспорта - ИСПРАВЛЕНО: показываем все фотографии
+            if (transportPhotos.isNotEmpty)
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const SizedBox(height: 16),
+                  const Text(
+                    'Фотографии транспорта:',
+                    style: TextStyle(
+                      fontSize: 18,
+                      fontWeight: FontWeight.bold,
+                      color: Colors.blue,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    '${transportPhotos.length} фото',
+                    style: TextStyle(
+                      fontSize: 14,
+                      color: Colors.grey[600],
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  SizedBox(
+                    height: 200,
+                    child: ListView.builder(
+                      scrollDirection: Axis.horizontal,
+                      itemCount: transportPhotos.length,
+                      itemBuilder: (context, index) {
+                        final photoBase64 = transportPhotos[index];
+                        return Container(
+                          width: 200,
+                          margin: EdgeInsets.only(
+                            right: index < transportPhotos.length - 1 ? 12 : 0,
+                          ),
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(color: Colors.grey[300]!),
+                          ),
+                          child: ClipRRect(
+                            borderRadius: BorderRadius.circular(12),
+                            child: Image.memory(
+                              base64Decode(photoBase64),
+                              fit: BoxFit.cover,
+                              errorBuilder: (context, error, stackTrace) {
+                                return Center(
+                                  child: Column(
+                                    mainAxisAlignment: MainAxisAlignment.center,
+                                    children: [
+                                      Icon(Icons.error, color: Colors.red, size: 40),
+                                      SizedBox(height: 8),
+                                      Text('Фото ${index + 1}',
+                                        style: TextStyle(color: Colors.grey),
+                                      ),
+                                    ],
+                                  ),
+                                );
+                              },
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+                  if (transportPhotos.length > 1)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 8),
+                      child: Text(
+                        'Прокрутите вправо чтобы увидеть все фотографии',
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: Colors.grey[600],
+                          fontStyle: FontStyle.italic,
+                        ),
+                      ),
+                    ),
+                  const SizedBox(height: 24),
+                ],
+              ),
+            
+            // Механик
+            const Text(
+              'Назначенный механик',
+              style: TextStyle(
+                fontSize: 20,
+                fontWeight: FontWeight.bold,
+                color: Colors.blue,
+              ),
+            ),
+            const SizedBox(height: 12),
+            _buildDetailRow('Имя:', mechanic?.name ?? 'Не назначен'),
+            if (mechanic != null)
+              _buildDetailRow('Email:', mechanic.email),
+            
+            const SizedBox(height: 32),
+            
+            // Кнопки действий для менеджера (УБРАНА кнопка "Сменить статус")
+            Center(
+              child: ElevatedButton(
+                onPressed: onAssignMechanic,
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: Colors.blue,
+                  padding: const EdgeInsets.symmetric(horizontal: 32, vertical: 12),
+                ),
+                child: const Text(
+                  'Назначить механика',
+                  style: TextStyle(fontSize: 16),
+                ),
+              ),
+            ),
+            const SizedBox(height: 16),
+            Center(
+              child: ElevatedButton(
+                onPressed: () => Navigator.of(context).pop(),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: Colors.grey,
+                  padding: const EdgeInsets.symmetric(horizontal: 32, vertical: 12),
+                ),
+                child: const Text(
+                  'Закрыть',
+                  style: TextStyle(fontSize: 16),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 // Модели данных
 class Request {
   final int id;
@@ -1580,6 +2312,7 @@ class Request {
   final int? mechanicId;
   final int? serviceId;
   final String status;
+  final String? rejectionReason; // ДОБАВЛЕНО
   final Map<String, dynamic>? applicant;
   final Map<String, dynamic>? transport;
   final Map<String, dynamic>? mechanic;
@@ -1594,6 +2327,7 @@ class Request {
     this.mechanicId,
     this.serviceId,
     required this.status,
+    this.rejectionReason, // ДОБАВЛЕНО
     this.applicant,
     this.transport,
     this.mechanic,
@@ -1610,6 +2344,7 @@ class Request {
       mechanicId: json['mechanicId'],
       serviceId: json['serviceId'],
       status: json['status'] ?? 'новая',
+      rejectionReason: json['rejectionReason'], // ДОБАВЛЕНО
       applicant: json['applicant'] is Map ? Map<String, dynamic>.from(json['applicant']) : null,
       transport: json['transport'] is Map ? Map<String, dynamic>.from(json['transport']) : null,
       mechanic: json['mechanic'] is Map ? Map<String, dynamic>.from(json['mechanic']) : null,
@@ -1681,6 +2416,26 @@ class Transport {
       serial: json['serial'] ?? 'Неизвестно',
       model: json['model'] ?? 'Неизвестно',
       photo: json['photo'],
+    );
+  }
+}
+
+class Service {
+  final int id;
+  final String address;
+  final String workTime;
+
+  Service({
+    required this.id,
+    required this.address,
+    required this.workTime,
+  });
+
+  factory Service.fromJson(Map<String, dynamic> json) {
+    return Service(
+      id: json['id'] ?? 0,
+      address: json['address'] ?? 'Адрес не указан',
+      workTime: json['workTime'] ?? '',
     );
   }
 }

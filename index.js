@@ -1,11 +1,14 @@
 import express from "express";
 import cors from "cors"; 
 import { PrismaClient } from "@prisma/client";
+import PDFDocument from 'pdfkit';
+import { Buffer } from 'buffer';
 
 const app = express();
 app.use(cors()); 
 const prisma = new PrismaClient();
 const PORT = 3000;
+
 
 app.use(express.json({ limit: '50mb' }));
 app.use(express.urlencoded({ extended: true, limit: '50mb' }));
@@ -291,12 +294,14 @@ app.get("/transports/:id", async (req, res) => {
   res.json(transport);
 });
 
+// В методе создания транспорта:
 app.post("/transports", async (req, res) => {
   try {
     const { type, serial, photo, model } = req.body;
     
     console.log('Creating transport with data:', {
-      type, serial, model, photo: photo ? 'photo provided' : 'no photo'
+      type, serial, model, 
+      photo: photo ? `JSON with ${JSON.parse(photo).length} photos` : 'no photo'
     });
     
     const transport = await prisma.transport.create({
@@ -308,6 +313,166 @@ app.post("/transports", async (req, res) => {
   } catch (error) {
     console.error('Error creating transport:', error);
     res.status(400).json({ error: error.message });
+  }
+});
+
+app.get("/requests/:id/invoice", async (req, res) => {
+  try {
+    const { id } = req.params;
+    console.log('Генерация PDF чека для заявки:', id);
+    
+    const request = await prisma.request.findUnique({
+      where: { id: parseInt(id) },
+      include: {
+        applicant: true,
+        mechanic: true,
+        transport: true,
+        service: true
+      }
+    });
+
+    if (!request) {
+      console.log('Заявка не найдена для генерации PDF');
+      return res.status(404).json({ error: 'Заявка не найдена' });
+    }
+
+    const doc = new PDFDocument({
+      margins: {
+        top: 50,
+        bottom: 50,
+        left: 50,
+        right: 50
+      }
+    });
+    
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `attachment; filename="invoice-request-${request.id}.pdf"`);
+    
+    doc.pipe(res);
+
+    // Генерация PDF...
+    doc.fontSize(20)
+       .text('ЧЕК НА РЕМОНТ', 50, 50, { align: 'center' });
+    
+    doc.fontSize(12)
+       .text(`№${request.id}-${Date.now()}`, 50, 80, { align: 'center' });
+    
+    const currentDate = new Date().toLocaleDateString('ru-RU');
+    doc.text(`Дата: ${currentDate}`, 50, 100, { align: 'center' });
+    
+    doc.moveDown(2);
+
+    // Информация о клиенте
+    doc.fontSize(14)
+       .text('КЛИЕНТ:', 50, 150);
+    
+    doc.moveDown(0.5);
+    
+    doc.fontSize(10)
+       .text(`Имя: ${request.applicant.name}`, 50, 170);
+    doc.text(`Email: ${request.applicant.email}`, 50, 185);
+    
+    doc.moveDown(1);
+
+    // Информация о транспорте
+    doc.fontSize(14)
+       .text('ТРАНСПОРТНОЕ СРЕДСТВО:', 50, 220);
+    
+    doc.moveDown(0.5);
+    
+    doc.fontSize(10)
+       .text(`Тип: ${request.transport.type}`, 50, 240);
+    doc.text(`Модель: ${request.transport.model}`, 50, 255);
+    doc.text(`Серийный номер: ${request.transport.serial}`, 50, 270);
+    
+    doc.moveDown(1);
+
+    // Сервисный центр
+    if (request.service) {
+      doc.fontSize(14)
+         .text('СЕРВИСНЫЙ ЦЕНТР:', 50, 310);
+      
+      doc.moveDown(0.5);
+      
+      doc.fontSize(10)
+         .text(`Адрес: ${request.service.address}`, 50, 330);
+      doc.text(`Время работы: ${request.service.workTime}`, 50, 345);
+      
+      doc.moveDown(1);
+    }
+
+    // Описание проблем
+    doc.fontSize(14)
+       .text('ПЕРЕЧЕНЬ ПРОБЛЕМ:', 50, 390);
+    
+    doc.moveDown(0.5);
+    
+    // Разбиваем текст проблемы на строки
+    const problemLines = request.problem.split('\n');
+    let yPos = 410;
+    
+    problemLines.forEach((line) => {
+      if (line.trim()) {
+        doc.fontSize(10).text(`• ${line.trim()}`, 60, yPos);
+        yPos += 15;
+      }
+    });
+    
+    doc.moveDown(1);
+
+    // Детали заявки
+    doc.fontSize(14)
+       .text('ДЕТАЛИ ЗАЯВКИ:', 50, yPos + 10);
+    
+    doc.moveDown(0.5);
+    
+    doc.fontSize(10)
+       .text(`Номер заявки: #${request.id}`, 50, yPos + 30);
+    
+    const submittedDate = request.submittedAt ? 
+      new Date(request.submittedAt).toLocaleDateString('ru-RU') : 'Неизвестно';
+    doc.text(`Дата создания: ${submittedDate}`, 50, yPos + 45);
+    doc.text(`Статус: ${request.status}`, 50, yPos + 60);
+    
+    if (request.closedAt) {
+      const closedDate = new Date(request.closedAt).toLocaleDateString('ru-RU');
+      doc.text(`Дата закрытия: ${closedDate}`, 50, yPos + 75);
+    }
+    
+    // Подписи
+    const signatureY = yPos + 110;
+    doc.fontSize(12)
+       .text('ПОДПИСИ И ПЕЧАТИ:', 50, signatureY);
+    
+    doc.fontSize(10)
+       .text('___________________', 50, signatureY + 20)
+       .text('___________________', 300, signatureY + 20);
+    
+    doc.text(`${request.applicant.name}`, 50, signatureY + 35);
+    
+    if (request.service && request.service.address) {
+      doc.text(`${request.service.address}`, 300, signatureY + 35);
+    }
+    
+    doc.text('(Клиент)', 50, signatureY + 50)
+       .text('(Сервисный центр)', 300, signatureY + 50);
+
+    doc.moveTo(50, signatureY + 70)
+       .lineTo(550, signatureY + 70)
+       .stroke();
+
+    doc.fontSize(10)
+       .text('Примечания:', 50, signatureY + 85)
+       .text('1. Работы выполнены в полном объеме.', 50, signatureY + 100)
+       .text('2. Претензии по качеству работ не имеются.', 50, signatureY + 115);
+
+    doc.end();
+    
+    console.log('✅ PDF чек успешно сгенерирован');
+
+  } catch (error) {
+    console.error('❌ Ошибка при генерации PDF чека:', error);
+    res.status(500).json({ error: 'Внутренняя ошибка сервера: ' + error.message });
   }
 });
 
@@ -1911,6 +2076,62 @@ app.delete("/services/:id/cascade", async (req, res) => {
     res.status(400).json({ error: error.message });
   }
 });
+
+// Пример для Express.js на сервере
+app.put('/api/requests/:id/temporary-reject', async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { rejectionReason, status } = req.body;
+    
+    // Обновляем заявку в базе данных
+    const result = await db.query(
+      'UPDATE requests SET status = $1, rejection_reason = $2 WHERE id = $3 RETURNING *',
+      [status, rejectionReason, id]
+    );
+    
+    res.json(result.rows[0]);
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
+// Нужно добавить на сервере для получения статистики
+app.get("/statistics/monthly-requests", async (req, res) => {
+  try {
+    const now = new Date();
+    const sixMonthsAgo = new Date(now.getFullYear(), now.getMonth() - 5, 1);
+    
+    const requests = await prisma.request.findMany({
+      where: {
+        submittedAt: {
+          gte: sixMonthsAgo,
+        },
+      },
+      select: {
+        submittedAt: true,
+      },
+    });
+    
+    const monthlyStats = {};
+    for (let i = 5; i >= 0; i--) {
+      const month = new Date(now.getFullYear(), now.getMonth() - i, 1);
+      const monthKey = `${month.getMonth() + 1}.${month.getFullYear()}`;
+      monthlyStats[monthKey] = 0;
+    }
+    
+    requests.forEach(request => {
+      const monthKey = `${request.submittedAt.getMonth() + 1}.${request.submittedAt.getFullYear()}`;
+      if (monthlyStats[monthKey] !== undefined) {
+        monthlyStats[monthKey]++;
+      }
+    });
+    
+    res.json(monthlyStats);
+  } catch (error) {
+    res.status(400).json({ error: error.message });
+  }
+});
+
 
 // ==================== СЕРВЕР ====================
 app.listen(PORT, () => {
