@@ -25,6 +25,8 @@ model Request {
   status      String    @default("новая")
   submittedAt DateTime  @default(now())
   closedAt    DateTime?
+  // ПРИЧИНА ОТКЛОНЕНИЯ 
+  rejectionReason String?
   
   // Связь с транспортом
   transport   Transport @relation(fields: [transportId], references: [id])

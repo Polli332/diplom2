@@ -15,8 +15,20 @@ app.use(express.urlencoded({ extended: true, limit: '50mb' }));
 
 // ==================== ЗАЯВИТЕЛИ ====================
 app.get("/applicants", async (req, res) => {
-  const applicants = await prisma.applicant.findMany({ include: { requests: true } });
-  res.json(applicants);
+  try {
+    console.log('📋 Получение списка заявителей');
+    const applicants = await prisma.applicant.findMany({ 
+      include: { requests: true } 
+    });
+    console.log(`✅ Найдено ${applicants.length} заявителей`);
+    res.json(applicants);
+  } catch (error) {
+    console.error('❌ Ошибка при получении заявителей:', error);
+    res.status(500).json({ 
+      error: 'Внутренняя ошибка сервера',
+      details: error.message 
+    });
+  }
 });
 
 app.get("/applicants/:id", async (req, res) => {
@@ -2132,6 +2144,410 @@ app.get("/statistics/monthly-requests", async (req, res) => {
   }
 });
 
+// ==================== ВРЕМЕННОЕ ОТКЛОНЕНИЕ ЗАЯВКИ ====================
+app.put("/requests/:id/temporary-reject", async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { rejectionReason } = req.body;
+    
+    console.log('🔄 Временное отклонение заявки:', {
+      id,
+      rejectionReason
+    });
+    
+    // Проверяем, есть ли заявка
+    const existingRequest = await prisma.request.findUnique({
+      where: { id: Number(id) }
+    });
+    
+    if (!existingRequest) {
+      return res.status(404).json({ error: "Заявка не найдена" });
+    }
+    
+    const request = await prisma.request.update({
+      where: { id: Number(id) },
+      data: {
+        status: "временно отклонена",
+        rejectionReason: rejectionReason || null,
+        closedAt: null // При временном отклонении не закрываем заявку
+      },
+      include: {
+        applicant: true,
+        mechanic: true,
+        transport: true,
+        service: true
+      }
+    });
+    
+    console.log('✅ Заявка временно отклонена:', {
+      id: request.id,
+      status: request.status,
+      rejectionReason: request.rejectionReason
+    });
+    
+    res.json(request);
+  } catch (error) {
+    console.error('❌ Ошибка временного отклонения заявки:', error);
+    res.status(400).json({ error: error.message });
+  }
+});
+
+// ==================== СНЯТИЕ ВРЕМЕННОГО ОТКЛОНЕНИЯ ====================
+app.put("/requests/:id/resume", async (req, res) => {
+  try {
+    const { id } = req.params;
+    
+    console.log('🔄 Снятие временного отклонения заявки:', id);
+    
+    const request = await prisma.request.update({
+      where: { id: Number(id) },
+      data: {
+        status: "новая",
+        rejectionReason: null,
+        closedAt: null
+      },
+      include: {
+        applicant: true,
+        mechanic: true,
+        transport: true,
+        service: true
+      }
+    });
+    
+    console.log('✅ Заявка восстановлена:', {
+      id: request.id,
+      status: request.status
+    });
+    
+    res.json(request);
+  } catch (error) {
+    console.error('❌ Ошибка восстановления заявки:', error);
+    res.status(400).json({ error: error.message });
+  }
+});
+
+// -------------------- ГЕНЕРАЦИЯ ЧЕКА PDF --------------------
+app.get('/api/requests/:id/receipt', async (req, res) => {
+  try {
+    const { id } = req.params;
+    console.log('Генерация PDF чека', { requestId: id });
+    
+    // Получаем данные заявки с связанными сущностями
+    const request = await prisma.request.findUnique({
+      where: { id: parseInt(id) },
+      include: {
+        applicant: true,
+        transport: true,
+        mechanic: {
+          include: {
+            service: true
+          }
+        },
+        service: {
+          include: {
+            manager: true
+          }
+        }
+      }
+    });
+
+    if (!request) {
+      console.log('Заявка не найдена для генерации чека', { requestId: id });
+      return res.status(404).json({ error: 'Заявка не найдена' });
+    }
+
+    // Проверяем, что заявка закрыта (имеет время закрытия)
+    if (!request.closedAt) {
+      console.log('Попытка генерации чека для незакрытой заявки', { requestId: id });
+      return res.status(400).json({ error: 'Нельзя сгенерировать чек для незакрытой заявки' });
+    }
+
+    // Проверяем статус заявки
+    if (request.status !== 'завершена') {
+      console.log('Попытка генерации чека для незавершенной заявки', { 
+        requestId: id, 
+        status: request.status 
+      });
+      return res.status(400).json({ 
+        error: 'Чек можно сгенерировать только для завершенных заявок' 
+      });
+    }
+
+    // Создаем PDF документ
+    const doc = new PDFDocument({
+      size: 'A4',
+      margins: {
+        top: 50,
+        bottom: 50,
+        left: 50,
+        right: 50
+      }
+    });
+    
+    // Устанавливаем заголовки для скачивания файла
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `attachment; filename="receipt-${request.id}.pdf"`);
+    
+    // Конвейер для отправки PDF
+    doc.pipe(res);
+
+    // Используем динамический import для fs и path
+    let pathModule, fsModule;
+    try {
+      // В ES модулях используем import()
+      pathModule = await import('path');
+      fsModule = await import('fs/promises');
+    } catch (importError) {
+      console.error('Ошибка импорта модулей', { error: importError.message });
+      return res.status(500).json({ 
+        error: 'Ошибка загрузки необходимых модулей' 
+      });
+    }
+
+    // Загружаем шрифт Arial для поддержки кириллицы
+    const fontsPath = pathModule.default.join(process.cwd(), 'fonts', 'arial.ttf');
+    const fontsPathBold = pathModule.default.join(process.cwd(), 'fonts', 'arialbd.ttf'); // жирный, если есть
+    
+    try {
+      // Регистрируем шрифт
+      doc.registerFont('Arial', fontsPath);
+      
+      // Если есть жирный шрифт, регистрируем его
+      try {
+        // Проверяем существование файла
+        await fsModule.default.access(fontsPathBold);
+        doc.registerFont('ArialBold', fontsPathBold);
+      } catch (e) {
+        console.log('Жирный шрифт Arial не найден, будет использован обычный', { requestId: id });
+      }
+      
+      // Устанавливаем Arial как основной шрифт
+      doc.font('Arial');
+    } catch (fontError) {
+      console.error('Ошибка загрузки шрифта Arial', { 
+        error: fontError.message,
+        path: fontsPath,
+        requestId: id 
+      });
+      return res.status(500).json({ 
+        error: 'Ошибка загрузки шрифта. Убедитесь, что файл arial.ttf находится в папке fonts' 
+      });
+    }
+
+    // Рассчитываем время выполнения работы
+    const submittedAt = new Date(request.submittedAt);
+    const closedAt = new Date(request.closedAt);
+    const workDurationMs = closedAt - submittedAt;
+    
+    // Преобразуем время в читаемый формат
+    const formatDuration = (ms) => {
+      const hours = Math.floor(ms / (1000 * 60 * 60));
+      const minutes = Math.floor((ms % (1000 * 60 * 60)) / (1000 * 60));
+      const days = Math.floor(hours / 24);
+      const remainingHours = hours % 24;
+      
+      if (days > 0) {
+        return `${days} дн. ${remainingHours} ч. ${minutes} мин.`;
+      }
+      return `${hours} ч. ${minutes} мин.`;
+    };
+
+    const workDuration = formatDuration(workDurationMs);
+
+    // ШАПКА ДОКУМЕНТА
+    doc.fontSize(24)
+       .text('ЧЕК О ВЫПОЛНЕНИИ РАБОТ', { align: 'center' })
+       .moveDown(0.5);
+    
+    doc.fontSize(14)
+       .text(`№ ${request.id}`, { align: 'center' })
+       .moveDown(0.5);
+    
+    const receiptDate = new Date().toLocaleDateString('ru-RU');
+    doc.fontSize(12)
+       .text(`Дата формирования чека: ${receiptDate}`, { align: 'center' })
+       .moveDown(1);
+
+    // Разделительная линия
+    doc.moveTo(50, doc.y)
+       .lineTo(550, doc.y)
+       .stroke()
+       .moveDown(1);
+
+    // ИНФОРМАЦИЯ О ЗАЯВКЕ
+    doc.fontSize(16)
+       .text('ИНФОРМАЦИЯ О ЗАЯВКЕ:', { underline: true })
+       .moveDown(0.5);
+    
+    doc.fontSize(12)
+       .text(`Номер заявки: ${request.id}`)
+       .text(`Проблема: ${request.problem}`)
+       .text(`Статус: ${request.status}`);
+    
+    const formattedSubmittedAt = submittedAt.toLocaleDateString('ru-RU') + ' ' + submittedAt.toLocaleTimeString('ru-RU');
+    const formattedClosedAt = closedAt.toLocaleDateString('ru-RU') + ' ' + closedAt.toLocaleTimeString('ru-RU');
+    
+    doc.text(`Дата создания: ${formattedSubmittedAt}`)
+       .text(`Дата закрытия: ${formattedClosedAt}`)
+       .text(`Время выполнения работ: ${workDuration}`)
+       .moveDown(1);
+
+    // Разделительная линия
+    doc.moveTo(50, doc.y)
+       .lineTo(550, doc.y)
+       .stroke()
+       .moveDown(1);
+
+    // ДАННЫЕ МЕХАНИКА
+    doc.fontSize(16)
+       .text('ДАННЫЕ МЕХАНИКА:', { underline: true })
+       .moveDown(0.5);
+    
+    if (request.mechanic) {
+      doc.fontSize(12)
+         .text(`ФИО: ${request.mechanic.name}`)
+         .text(`Должность: ${request.mechanic.role}`)
+         .text(`Email: ${request.mechanic.email}`);
+    } else {
+      doc.fontSize(12)
+         .text('Механик не назначен', { color: 'red' });
+    }
+    doc.moveDown(1);
+
+    // ДАННЫЕ СЕРВИСА
+    doc.fontSize(16)
+       .text('ДАННЫЕ СЕРВИСА:', { underline: true })
+       .moveDown(0.5);
+    
+    if (request.service) {
+      doc.fontSize(12)
+         .text(`Адрес сервиса: ${request.service.address}`)
+         .text(`Время работы: ${request.service.workTime}`);
+      
+      if (request.service.manager) {
+        doc.text(`Менеджер сервиса: ${request.service.manager.name}`)
+           .text(`Email менеджера: ${request.service.manager.email}`);
+      }
+    } else {
+      doc.fontSize(12)
+         .text('Сервис не назначен', { color: 'red' });
+    }
+    doc.moveDown(1);
+
+    // ВРЕМЯ РАБОТЫ СЕРВИСА
+    doc.fontSize(16)
+       .text('ВРЕМЯ РАБОТЫ СЕРВИСА:', { underline: true })
+       .moveDown(0.5);
+    
+    if (request.service) {
+      doc.fontSize(12)
+         .text(`График работы: ${request.service.workTime}`)
+         .text(`Выполнение заявки заняло: ${workDuration}`);
+    } else {
+      doc.fontSize(12)
+         .text('Информация о времени работы недоступна', { color: 'red' });
+    }
+    doc.moveDown(1);
+
+    // ЧТО БЫЛО ИСПРАВЛЕНО
+    doc.fontSize(16)
+       .text('ВЫПОЛНЕННЫЕ РАБОТЫ:', { underline: true })
+       .moveDown(0.5);
+    
+    doc.fontSize(12)
+       .text(`Описание проблемы: ${request.problem}`)
+       .moveDown(0.5);
+    
+    if (request.status === 'завершена') {
+      doc.text('Выполненные работы:')
+         .text('✓ Диагностика неисправности')
+         .text(`✓ Устранение проблемы: ${request.problem}`)
+         .text('✓ Проверка работоспособности транспорта')
+         .text('✓ Оформление документации');
+    } else if (request.status === 'отклонена') {
+      doc.text(`Причина отклонения: ${request.rejectionReason || 'Причина не указана'}`);
+    }
+    doc.moveDown(1);
+
+    // ИНФОРМАЦИЯ О ТРАНСПОРТЕ
+    doc.fontSize(16)
+       .text('ИНФОРМАЦИЯ О ТРАНСПОРТЕ:', { underline: true })
+       .moveDown(0.5);
+    
+    doc.fontSize(12)
+       .text(`Тип транспорта: ${request.transport.type}`)
+       .text(`Модель: ${request.transport.model}`)
+       .text(`Серийный номер: ${request.transport.serial}`)
+       .moveDown(1);
+
+    // ИНФОРМАЦИЯ О ЗАЯВИТЕЛЕ
+    doc.fontSize(16)
+       .text('ИНФОРМАЦИЯ О ЗАЯВИТЕЛЕ:', { underline: true })
+       .moveDown(0.5);
+    
+    doc.fontSize(12)
+       .text(`ФИО: ${request.applicant.name}`)
+       .text(`Должность: ${request.applicant.role}`)
+       .text(`Email: ${request.applicant.email}`)
+       .moveDown(1);
+
+    // Разделительная линия
+    doc.moveTo(50, doc.y)
+       .lineTo(550, doc.y)
+       .stroke()
+       .moveDown(1.5);
+
+    // ПОДПИСИ И ПЕЧАТИ
+    doc.fontSize(14)
+       .text('ПОДПИСИ И ПЕЧАТИ:', { underline: true })
+       .moveDown(2);
+    
+    doc.fontSize(12)
+       .text('___________________', 50, doc.y)
+       .text('Механик', 50, doc.y + 20);
+    
+    if (request.mechanic) {
+      doc.text(request.mechanic.name, 50, doc.y + 35);
+    }
+    
+    doc.text('___________________', 300, doc.y - 15)
+       .text('Заявитель', 300, doc.y + 5);
+    
+    doc.text(request.applicant.name, 300, doc.y + 20);
+    
+    doc.moveDown(3);
+    
+    doc.fontSize(10)
+       .text('Примечания:', 50, doc.y)
+       .text('1. Работы выполнены в полном объеме согласно заявке.', 50, doc.y + 15)
+       .text('2. Качество выполненных работ подтверждается.', 50, doc.y + 30)
+       .text('3. Претензий по выполненным работам не имеется.', 50, doc.y + 45);
+
+    doc.moveDown(2);
+    
+    // ФУТЕР
+    doc.fontSize(8)
+       .text('Чек сгенерирован автоматически. Является подтверждением выполнения работ.', { align: 'center' })
+       .text(`ID документа: ${request.id}-${Date.now()}`, { align: 'center' });
+
+    // Завершаем документ
+    doc.end();
+    
+    console.log('PDF чек успешно сгенерирован', { requestId: id });
+
+  } catch (error) {
+    console.error('Ошибка при генерации PDF чека', { 
+      error: error.message, 
+      requestId: req.params.id,
+      stack: error.stack 
+    });
+    
+    // Проверяем, не отправлен ли уже ответ
+    if (!res.headersSent) {
+      res.status(500).json({ error: 'Внутренняя ошибка сервера при генерации чека: ' + error.message });
+    }
+  }
+});
 
 // ==================== СЕРВЕР ====================
 app.listen(PORT, () => {

@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -7,6 +8,8 @@ import 'package:http/http.dart' as http;
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:file_picker/file_picker.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:open_filex/open_filex.dart';  // Добавьте этот импорт
+import 'package:url_launcher/url_launcher.dart';
 
 const String baseUrl = 'https://jvvrlmfl-3000.euw.devtunnels.ms'; 
 
@@ -591,6 +594,7 @@ class _ApplicantMenuState extends State<ApplicantMenu> {
       },
     );
   }
+
   // Виджет для отображения сетки фото
   Widget _buildPhotoGrid(void Function(void Function()) setDialogState) {
     return GridView.builder(
@@ -831,54 +835,220 @@ class _ApplicantMenuState extends State<ApplicantMenu> {
     }
   }
 
-  // Метод для генерации чека
-  Future<void> _generateInvoice(Request request) async {
+ 
+// Обновленный метод для генерации чека
+Future<void> _generateInvoice(Request request) async {
   try {
-    // Проверяем, есть ли endpoint на сервере
-    print('Проверка endpoint генерации чека для заявки ${request.id}');
+    debugPrint('📝 Генерация PDF чека для заявки: ${request.id}');
     
-    // Временное решение - показываем сообщение
-    if (mounted) {
-      showDialog(
-        context: context,
-        builder: (context) => AlertDialog(
-          title: const Text('Генерация чека'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const Text('Функция генерации PDF чеков находится в разработке.'),
-              const SizedBox(height: 16),
-              Text('Номер заявки: #${request.id}'),
-              const SizedBox(height: 8),
-              Text('Транспорт: ${_getTransportById(request.transportId)?.model ?? "Неизвестно"}'),
-            ],
+    // Проверяем, закрыта ли заявка
+    if (request.closedAt == null) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Нельзя сгенерировать чек для незакрытой заявки'),
           ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(context),
-              child: const Text('OK'),
-            ),
-          ],
-        ),
+        );
+      }
+      return;
+    }
+
+    // Показываем индикатор загрузки
+    showDialog(
+      context: context,
+      barrierDismissible: false,
+      builder: (context) => const Center(
+        child: CircularProgressIndicator(),
+      ),
+    );
+
+    try {
+      // Делаем запрос к серверу для генерации PDF чека
+      final response = await http.get(
+        Uri.parse('$baseUrl/api/requests/${request.id}/receipt'),
       );
+
+      // Закрываем индикатор
+      if (mounted) Navigator.of(context).pop();
+
+      if (response.statusCode == 200) {
+        // Сохраняем PDF в директорию документов
+        final directory = await getApplicationDocumentsDirectory();
+        final filePath = '${directory.path}/receipt-${request.id}-${DateTime.now().millisecondsSinceEpoch}.pdf';
+
+        final file = File(filePath);
+        await file.writeAsBytes(response.bodyBytes);
+
+        debugPrint('✅ PDF чек сохранен: $filePath');
+
+        // Открываем файл через OpenFilex - это вызовет системное окно выбора приложения
+        final result = await OpenFilex.open(filePath);
+
+        // Отладочная информация
+        debugPrint('Результат открытия файла: ${result.message}');
+        debugPrint('Тип: ${result.type}');
+
+        if (result.type != ResultType.done) {
+          // Если не удалось открыть, предлагаем альтернативный способ
+          if (mounted) {
+            await _showOpenFileOptions(context, filePath);
+          }
+        } else {
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(
+                content: Text('PDF чек успешно сгенерирован'),
+              ),
+            );
+          }
+        }
+      } 
+      else if (response.statusCode == 400) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('Заявка не закрыта. Невозможно сгенерировать чек.'),
+            ),
+          );
+        }
+      }
+      else if (response.statusCode == 404) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('Заявка не найдена'),
+            ),
+          );
+        }
+      }
+      else if (response.statusCode == 500) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('Ошибка сервера при генерации чека'),
+            ),
+          );
+        }
+      }
+      else {
+        debugPrint('❌ Сервер вернул ${response.statusCode}');
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text('Ошибка генерации чека: ${response.statusCode}'),
+            ),
+          );
+        }
+      }
+    } catch (e) {
+      // Закрываем индикатор в случае ошибки
+      if (mounted) Navigator.of(context).pop();
+      rethrow;
     }
     
   } catch (e) {
-    print('Ошибка при генерации чека: $e');
-    _showError('Ошибка при генерации чека: $e');
+    debugPrint('❌ Ошибка генерации PDF чека: $e');
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Ошибка генерации PDF чека: ${e.toString()}'),
+        ),
+      );
+    }
   }
 }
 
-// Вспомогательная функция для получения транспорта
-Transport? _getTransportById(int transportId) {
-  try {
-    return transports.firstWhere(
-      (t) => t.id == transportId,
-      orElse: () => Transport(id: 0, type: 'Неизвестно', serial: 'Неизвестно', model: 'Неизвестно'),
-    );
-  } catch (e) {
-    return null;
+// Метод для показа опций открытия файла
+Future<void> _showOpenFileOptions(BuildContext context, String filePath) async {
+  return showDialog(
+    context: context,
+    builder: (context) => AlertDialog(
+      title: const Text('Открыть файл'),
+      content: const Text('Выберите способ открытия PDF файла:'),
+      actions: [
+        TextButton(
+          onPressed: () {
+            Navigator.pop(context);
+            // Попробуем открыть через url_launcher
+            _launchUrl(filePath);
+          },
+          child: const Text('Открыть в браузере'),
+        ),
+        TextButton(
+          onPressed: () async {
+            Navigator.pop(context);
+            // Покажем путь к файлу для ручного открытия
+            await _showFilePath(context, filePath);
+          },
+          child: const Text('Показать путь к файлу'),
+        ),
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Отмена'),
+        ),
+      ],
+    ),
+  );
+}
+
+// Метод для открытия через url_launcher
+Future<void> _launchUrl(String filePath) async {
+  final uri = Uri.file(filePath);
+  if (await canLaunchUrl(uri)) {
+    await launchUrl(uri);
+  } else {
+    debugPrint('Не удалось открыть файл через url_launcher');
   }
+}
+
+// Метод для показа пути к файлу
+Future<void> _showFilePath(BuildContext context, String filePath) async {
+  return showDialog(
+    context: context,
+    builder: (context) => AlertDialog(
+      title: const Text('Путь к файлу'),
+      content: SingleChildScrollView(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Text('Файл сохранен по пути:'),
+            const SizedBox(height: 10),
+            SelectableText(
+              filePath,
+              style: const TextStyle(
+                backgroundColor: Colors.grey,
+                color: Colors.black,
+                fontSize: 12,
+              ),
+            ),
+            const SizedBox(height: 10),
+            const Text('Вы можете скопировать этот путь и открыть файл вручную.'),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Закрыть'),
+        ),
+      ],
+    ),
+  );
+}
+  // Метод для показа деталей заявки
+void _showRequestDetails(Request request) {
+  Navigator.of(context).push(
+    MaterialPageRoute(
+      fullscreenDialog: true,
+      builder: (context) => RequestDetailsScreen(
+        request: request,
+        transports: transports,
+        services: services,
+        onGenerateInvoice: () => _generateInvoice(request),
+      ),
+    ),
+  );
 }
 
   void _showSuccess(String message) {
@@ -975,21 +1145,6 @@ Transport? _getTransportById(int transportId) {
         (route) => false
       );
     }
-  }
-
-  // ОБНОВЛЕННЫЙ МЕТОД ДЛЯ ПОКАЗА ДЕТАЛЕЙ ЗАЯВКИ ВО ВЕСЬ ЭКРАН
-  void _showRequestDetails(Request request) {
-    Navigator.of(context).push(
-      MaterialPageRoute(
-        fullscreenDialog: true,
-        builder: (context) => RequestDetailsScreen(
-          request: request,
-          transports: transports,
-          services: services,
-          onGenerateInvoice: () => _generateInvoice(request),
-        ),
-      ),
-    );
   }
 
   // МЕТОД ДЛЯ ОТОБРАЖЕНИЯ МНОЖЕСТВЕННЫХ ФОТО ТРАНСПОРТА
@@ -1358,11 +1513,11 @@ Transport? _getTransportById(int transportId) {
                         ),
                         const Spacer(),
                         if (status == 'закрыта')
-  IconButton(
-    icon: const Icon(Icons.receipt, color: Colors.green),
-    onPressed: () => _generateInvoice(request),
-    tooltip: 'Сгенерировать чек',
-  ),
+                          IconButton(
+                            icon: const Icon(Icons.receipt, color: Colors.green),
+                            onPressed: () => _generateInvoice(request),
+                            tooltip: 'Сгенерировать чек',
+                          ),
                       ],
                     ),
                   ],
@@ -1622,7 +1777,7 @@ Transport? _getTransportById(int transportId) {
   }
 }
 
-// НОВЫЙ КЛАСС ДЛЯ ЭКРАНА ДЕТАЛЕЙ ЗАЯВКИ ВО ВЕСЬ ЭКРАН
+// КЛАСС ДЛЯ ЭКРАНА ДЕТАЛЕЙ ЗАЯВКИ ВО ВЕСЬ ЭКРАН
 class RequestDetailsScreen extends StatelessWidget {
   final Request request;
   final List<Transport> transports;
